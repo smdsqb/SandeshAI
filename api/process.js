@@ -60,29 +60,24 @@ module.exports = async function handler(req, res) {
     return res.status(403).json({ error: "Invalid access code. Please ask the admin for the correct code." });
   }
 
-  const model = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
+  // Default text model. NOTE: llama-3.3-70b-versatile was decommissioned by
+  // Groq on 2026-08-16 (Groq answers HTTP 404 "model_decommissioned"), so the
+  // built-in default is openai/gpt-oss-120b. If GROQ_MODEL is set to a retired
+  // name, the request automatically retries once with the fallback model.
+  const requestedModel = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
+  const FALLBACK_MODEL = "openai/gpt-oss-120b";
+  const model = requestedModel;
   const controller = new AbortController();
   const timeout = setTimeout(function () { controller.abort(); }, 30000);
 
   let resp;
   try {
-    resp = await fetch(GROQ_CHAT_URL, {
-      method: "POST",
-      headers: {
-        "Authorization": "Bearer " + apiKey,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        model: model,
-        temperature: 0,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          { role: "user", content: text }
-        ]
-      }),
-      signal: controller.signal
-    });
+    resp = await groqChat(apiKey, model, text, controller.signal);
+    // The model name is gone (e.g. decommissioned like llama-3.3-70b-versatile)
+    // -> retry once with the fallback model instead of failing the request.
+    if (resp.status === 404 && model !== FALLBACK_MODEL) {
+      resp = await groqChat(apiKey, FALLBACK_MODEL, text, controller.signal);
+    }
   } catch (err) {
     clearTimeout(timeout);
     const msg = err.name === "AbortError"
@@ -118,6 +113,30 @@ module.exports = async function handler(req, res) {
   const result = sanitizeResult(parsed, text);
   return res.status(200).json(result);
 };
+
+/* Single chat-completions call. gpt-oss models on Groq accept a
+   reasoning_effort of low|medium|high; "low" keeps the answer fast. */
+function groqChat(apiKey, model, text, signal) {
+  const payload = {
+    model: model,
+    temperature: 0,
+    response_format: { type: "json_object" },
+    messages: [
+      { role: "system", content: SYSTEM_PROMPT },
+      { role: "user", content: text }
+    ]
+  };
+  if (model.indexOf("gpt-oss") !== -1) payload.reasoning_effort = "low";
+  return fetch(GROQ_CHAT_URL, {
+    method: "POST",
+    headers: {
+      "Authorization": "Bearer " + apiKey,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(payload),
+    signal: signal
+  });
+}
 
 /* Extract the JSON object from the model output, repairing common issues
    such as markdown code fences or stray text around the JSON. */
