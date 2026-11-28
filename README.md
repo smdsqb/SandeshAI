@@ -2,7 +2,7 @@
 
 **Speak in any language. See it in one.**
 
-SandeshAI is a digital notice board for schools and colleges. Anyone posts a notice by typing or **speaking** in Telugu, Hindi or English. AI (Groq) detects the language, translates the notice to English, shortens it to one clear line of at most 100 characters, and checks it is appropriate. An admin approves the notice, and the laptop sends it over Bluetooth to an **Arduino Uno**, which scrolls it on a **16x2 LCD**. Urgent notices interrupt the display with a buzzer and a blinking LED, and the board keeps cycling stored notices even if the laptop disconnects.
+SandeshAI is a digital notice board for schools and colleges. Anyone posts a notice by typing or **speaking** in Telugu, Hindi or English. AI (Groq) detects the language, translates the notice to English, shortens it to one clear line of at most 100 characters, and checks it is appropriate. An admin approves the notice, and the laptop sends it over Bluetooth to an **Arduino Uno**, which scrolls it on a **16x2 LCD**. Urgent notices interrupt the display with a buzzer pattern and a flashing LCD backlight, and the board keeps cycling stored notices even if the laptop disconnects.
 
 ```
  Phone / Laptop (user)          Laptop (admin)                 Hardware
@@ -10,7 +10,7 @@ SandeshAI is a digital notice board for schools and colleges. Anyone posts a not
 |  post.html         |      |  admin.html            |      | HC-05/HC-06 BT   |
 |  type or speak in  | -->  |  approve / edit /      | -->  | Arduino Uno      |
 |  Telugu/Hindi/Eng  | API  |  reject notices        | COM  | 16x2 LCD         |
-+--------------------+      +------------------------+      | buzzer + LED     |
++--------------------+      +------------------------+      | buzzer           |
         Groq AI: translate, shorten, categorize, moderate    +------------------+
 ```
 
@@ -46,8 +46,8 @@ SandeshAI is a digital notice board for schools and colleges. Anyone posts a not
 - Arduino Uno
 - 16x2 LCD **with an I2C backpack** (the small soldered-on module with 4 pins: GND, VCC, SDA, SCL — most kits ship this version; the firmware auto-detects address 0x27 or 0x3F)
 - HC-05 or HC-06 Bluetooth module (classic Bluetooth; **BLE modules like HM-10 are NOT supported**)
-- Two 220 ohm resistors, one 1k resistor, one 2k resistor
-- Active buzzer, one LED (any colour), breadboard and jumper wires
+- Two resistors for the Bluetooth voltage divider: one 1k, one 2k
+- Active buzzer, breadboard and jumper wires (LEDs are no longer used — the LCD backlight does the flashing)
 - USB cable for the Uno (power + programming)
 
 **Software:**
@@ -63,7 +63,7 @@ sandeshai/
 ├── index.html            Landing page
 ├── post.html             User page: type or speak a notice, preview the AI version
 ├── admin.html            Admin panel: approve notices, connect to the board, history
-├── styles.css            Shared dark-blue / orange theme
+├── styles.css            Shared white sketchbook theme
 ├── app.js                Shared helpers: storage (Local + Firebase), API clients, voice
 ├── firebase-config.js    OPTIONAL Firebase settings (empty template = Local mode)
 ├── api/
@@ -168,14 +168,14 @@ If `firebase-config.js` still contains `PASTE_` values, the site silently stays 
 The display connects with only four wires through the I2C backpack. Before uploading the firmware, install the **LiquidCrystal I2C** library by Frank de Brabander: Arduino IDE → **Tools → Manage Libraries → search "LiquidCrystal I2C" → Install**.
 
 ```
-                        ┌──────────────┐
+                        ┌──────────────────┐
                         │    ARDUINO UNO   │
   16x2 LCD + I2C        │              A4 ─┼─────────  SDA  (I2C data)
   ┌──────────────┐      │              A5 ─┼─────────  SCL  (I2C clock)
   │ GND ─────────┼──────┼─ GND         D8 ─┼─────────  HC-05/06 TXD (module → Arduino)
   │ VCC ─────────┼──────┼─ 5V          D9 ─┼──[1k]──┬─  HC-05/06 RXD (Arduino → module)
   │ SDA ─────────┼── A4 │              D6 ─┼─ Buzzer+ ┘  (2k from RXD to GND)
-  │ SCL ─────────┼── A5 │              D7 ─┼─[220]─ LED anode (LED cathode → GND)
+  │ SCL ─────────┼── A5 │                  │
   └──────────────┘      └──────────────────┘
 ```
 
@@ -220,22 +220,21 @@ At startup the firmware scans the I2C bus and shows the detected address on the 
 |---|---|
 | Active buzzer, + (long leg) | Arduino D6 |
 | Active buzzer, − | GND |
-| LED anode (+, long leg) | Arduino D7 **through a 220 ohm resistor** |
-| LED cathode (−) | GND |
+
+LEDs are **no longer part of the build** — nothing connects to D7. Urgent notices now flash the LCD backlight instead (handled entirely by the firmware, no wiring needed).
 
 ### 7.4 Breadboard power rail tip
 
-Use the two long rails on the side of the breadboard as your power bus: red rail = 5V from the Arduino, blue rail = GND. Wire the Arduino **5V** and **GND** pins to these rails first, then feed the LCD backpack (VCC, GND), the HC-05 and the buzzer/LED from the rails. This keeps the jumper count low and makes wrong connections easy to spot.
+Use the two long rails on the side of the breadboard as your power bus: red rail = 5V from the Arduino, blue rail = GND. Wire the Arduino **5V** and **GND** pins to these rails first, then feed the LCD backpack (VCC, GND), the HC-05 and the buzzer from the rails. This keeps the jumper count low and makes wrong connections easy to spot.
 
 ### 7.5 Pre-power checklist (do this BEFORE plugging in USB)
 
-1. ✅ 5V and GND are not shorted: 5V goes only to the backpack VCC, HC-05 VCC and the buzzer/LED side. GND collects backpack GND, HC-05 GND, buzzer − and LED cathode.
+1. ✅ 5V and GND are not shorted: 5V goes only to the backpack VCC and HC-05 VCC, plus the buzzer side. GND collects backpack GND, HC-05 GND and buzzer −.
 2. ✅ The 1k/2k voltage divider is in place on D9 → HC-05 RXD (a direct 5V line can damage the module).
-3. ✅ The 220 ohm resistor is on the LED (D7).
-4. ✅ SDA goes to A4 and SCL to A5 — these pins are fixed on the Uno; swapping them leaves the display blank.
-5. ✅ The *LiquidCrystal I2C* library (Frank de Brabander) is installed in the Arduino IDE.
-6. ✅ The backpack's on-board contrast potentiometer is set to roughly the middle before first power-up.
-7. ✅ HC-05/HC-06 (classic Bluetooth) is used — an HM-10 or other **BLE module will NOT work** with this firmware and this version of the website.
+3. ✅ SDA goes to A4 and SCL to A5 — these pins are fixed on the Uno; swapping them leaves the display blank.
+4. ✅ The *LiquidCrystal I2C* library (Frank de Brabander) is installed in the Arduino IDE.
+5. ✅ The backpack's on-board contrast potentiometer is set to roughly the middle before first power-up.
+6. ✅ HC-05/HC-06 (classic Bluetooth) is used — an HM-10 or other **BLE module will NOT work** with this firmware and this version of the website.
 
 > **Parallel-pin LCD?** If your 16x2 module has no I2C backpack (16 bare pins), solder a PCF8574 I2C backpack module onto it (an inexpensive add-on) — that is what this build assumes. Driving the bare LCD in parallel mode needs a different constructor and six data wires, which this firmware does not use.
 
@@ -249,7 +248,13 @@ Use the two long rails on the side of the breadboard as your power bus: red rail
 4. **File → Open** → select `firmware/SandeshAI.ino`. If the IDE asks to move it into a sketch folder, click **OK**.
 5. `SoftwareSerial` and `EEPROM` ship with the IDE. The LCD needs the **LiquidCrystal I2C** library by Frank de Brabander — install it via Tools → Manage Libraries if you have not already (step 7.1).
 6. Click the **→ Upload** button and wait for *"Done uploading"*.
-7. The LCD shows `SandeshAI / LCD I2C 0x27 testing` (or `0x3F`), then `SandeshAI Ready / Waiting for msg`. Reconnect the HC-05 TXD wire to D8.
+7. The LCD shows `SandeshAI / LCD I2C 0x27 testing` (or `0x3F`), then `SandeshAI Ready / Waiting for msg`, and the buzzer gives one short beep. Reconnect the HC-05 TXD wire to D8.
+
+**What the firmware does now (all of it non-blocking, no `delay()` in the loop):**
+- **Custom category icons** in the header line: ⚠ warning (urgent), a paper sheet (EXAM), a calendar (EVENT), a sun (HOLIDAY) and a speech bubble (GENERAL/unknown). Priority-2 notices always show the warning icon and the label `URGENT`. The icons are 5 custom characters drawn into the LCD's CGRAM at startup; slot 0 is never used.
+- **Sound signatures per category** from the buzzer on D6: GENERAL/unknown = one short beep, EVENT = two short, EXAM = short-then-long, HOLIDAY = three quick, URGENT (or any priority-2 notice) = three long. The pattern plays once when a notice is accepted, and urgent notices also replay it every time they come around in the rotation. The boot self-test keeps a single short beep.
+- **Urgent backlight flash**: when an urgent notice starts (on arrival and each rotation), the LCD backlight flashes on/off every 300 ms for the first 8 seconds, then stays steadily ON — also after CLEAR. LEDs are no longer used; nothing connects to D7.
+- **Row-change drawing**: an LCD row is only rewritten when its content actually changed.
 
 > If you have no hardware yet, everything on the website still works — the Admin Panel includes an on-screen LCD emulation for exactly this case.
 
@@ -286,11 +291,15 @@ Use the two long rails on the side of the breadboard as your power bus: red rail
 
 **Admin panel (admin.html):**
 - **Connect to Board** opens Chrome's port picker and connects at 9600 baud. Status, auto-reconnect attempts, and the last line the Arduino replied with are shown. An explicit warning appears on unsupported browsers.
+- **Board status badge** in the page header with four states: **Not connected** (grey), **Checking** (amber, port open but no PONG yet), **Board online** (green, with the round-trip time in ms and “last reply Ns ago”), **Offline** (red). While connected the site sends `PING` every 30 seconds through the same send queue as notices (never overlapping one); if the board misses 2 consecutive heartbeats the badge turns red, a toast appears and auto-reconnect starts.
+- **Automatic clock sync**: right after the first successful `PONG` the site sends `TIME|HH:MM` from the laptop's clock, and repeats it every 10 minutes while connected. “Clock synced HH:MM” appears next to the connection status; the manual **Send current time** button still works.
+- **Scan to post a notice** card: a QR code that points at `<your site>/post.html`, the URL as text, a **Copy link** button and a **Full screen QR** button for projectors (Escape or click closes it). If the admin page is opened on localhost, `file://` or a private network address, a note asks you to paste the public Vercel address into the **Public site URL** field (saved on the laptop). A status line shows “Cross-device posting: ON (Firebase connected)” in Firebase mode, or an amber warning in Local mode. The landing page links to this card too.
 - The **pending queue** shows each notice with Approve / Reject / Edit. **Auto-approve normal priority** (toggle) approves priority-0 notices automatically; urgent notices always need a manual click.
 - On approval the notice is sent as `NOTICE|...`, the board must answer `OK` within 3 seconds (one retry), and the notice is marked **Displayed** (or **Failed**).
-- The **live board preview** emulates the real 16x2 LCD — header line, scrolling line, urgent buzzer/LED indicators — so demos work with or without hardware.
+- **Failed notices** keep the reason: **Board memory full** (`ERR|QUEUE FULL`), **No reply (timeout)**, **Not connected**, or the text of any other `ERR` reply. Each Failed row gets a **Retry** button that re-sends the notice through the normal send queue. On `ERR|QUEUE FULL` a toast offers **Clear Board and retry**.
+- The **live board preview** emulates the real 16x2 LCD — header line with the category icon as an emoji (⚠ / 📄 / 📅 / ☀ / 💬), scrolling line, buzzer indicator, and a flashing screen background for urgent notices — so demos work with or without hardware.
 - **Control panel:** Test message, Clear Board, scroll-speed slider (`SPEED`), Send current time (`TIME`), and an **Emergency Alert** button that sends an urgent notice immediately.
-- **History table** with status filter and **Export as CSV**, plus stat cards (total, per language, urgent, rejected).
+- **History table** with status filter and **Export as CSV** (now including the failure reason), plus stat cards (total, per language, urgent, rejected).
 
 ---
 
@@ -300,7 +309,7 @@ Perfect for a workshop or classroom. Keep the admin laptop next to the board.
 
 1. **Idle board (30 s).** Power the Uno. The LCD shows `SandeshAI / LCD I2C 0x27 testing`, then `SandeshAI / Waiting for msg` (or the time if set). Open the deployed site: landing page first, then the Admin Panel in the same browser. Mention Local mode: both tabs on one laptop.
 2. **A Telugu voice notice (90 s).** Open `post.html` in the second tab. Choose **Telugu**, tap the mic, and speak, e.g. *"రేపు ఉదయం 10 గంటలకు ల్యాబ్ లో ఫిజిక్స్ టెస్ట్ ఉంది"* (physics test in the lab tomorrow at 10 AM). Press **Process with AI** — the crowd sees the Telugu speech become an English one-liner with category EXAM. Press **Submit for Approval**.
-3. **A Hindi urgent notice that interrupts (90 s).** In the post tab, choose **Hindi**, and type/speak, e.g. *"आपातकाल: सभी छात्र तुरंत मैदान में जाएं"* (emergency: all students go to the ground immediately). Submit. On the Admin Panel, approve it — the buzzer beeps, the LED blinks, and line 1 shows `URGENT !!` while the message interrupts the current scroll. Point out priority 2 always needs manual approval.
+3. **A Hindi urgent notice that interrupts (90 s).** In the post tab, choose **Hindi**, and type/speak, e.g. *"आपातकाल: सभी छात्र तुरंत मैदान में जाएं"* (emergency: all students go to the ground immediately). Submit. On the Admin Panel, approve it — the buzzer sounds three long beeps, the LCD backlight flashes for 8 seconds, and line 1 shows the warning icon with `URGENT` while the message interrupts the current scroll. Point out priority 2 always needs manual approval.
 4. **Moderation (60 s).** Post something inappropriate (e.g. an insult). Press **Process with AI** — the flag banner appears and **Submit** is blocked. Show the rejection reason.
 5. **Disconnect resilience (60 s).** Approve two or three normal notices so the queue has several entries, then click **Disconnect** (or turn Bluetooth off). The board **keeps cycling the stored notices** — explain the EEPROM: unplug the Uno's power and replug it; the notices are still there after reboot.
 6. **History and stats (30 s).** Back on the Admin Panel: show the history table, filter by status, press **Export as CSV**, and glance at the stat cards (per-language counts, urgent, rejected).
@@ -319,6 +328,8 @@ Perfect for a workshop or classroom. Keep the admin laptop next to the board.
 | Admin Panel says "Web Serial not supported" | Firefox/Safari/mobile | Use Chrome or Edge on a desktop/laptop |
 | No ports in the picker | Module not paired | Pair HC-05 in system Bluetooth settings first (PIN 1234/0000) |
 | Connect opens but no PONG | Wrong COM port or TXD/RXD swapped | Pick the **outgoing** COM port; check TXD→D8, D9→divider→RXD |
+| Board shows **Offline** | Board powered off, Bluetooth out of range, or 2 missed heartbeats (no `PONG` within 3 s twice in a row) | Check the Uno's power and the HC-05 pairing; the site reconnects automatically — or click **Connect to Board** again. If it keeps happening, move the laptop closer to the board |
+| Badge stuck on **Checking** | Port open but the board never answers | Wrong COM port or the HC-05 is paired to another device — re-pair and reconnect |
 | `ERR\|QUEUE FULL` | Board already stores 5 notices | Send CLEAR or wait for notices to cycle |
 | Upload fails in Arduino IDE | HC-05 conflicts on D8 | Unplug HC-05 TXD during upload, reconnect after |
 | "GROQ_API_KEY is not set" | Environment variable missing | Add it in Vercel → Settings → Environment Variables, then Redeploy |
@@ -337,9 +348,9 @@ Plain text lines ending in `\n`, 9600 baud, website → Arduino:
 | `SPEED\|<ms>` | Scroll step time, 150–800 ms |
 | `TIME\|<HH:MM>` | Set the idle-screen clock |
 | `CLEAR` | Remove all stored notices |
-| `PING` | Connectivity check |
+| `PING` | Connectivity check (sent by the site every 30 s as a heartbeat) |
 
-The board replies with exactly one line: `OK`, `ERR\|<reason>`, or `PONG`. The website strips `\|` characters from notice text before sending; the firmware also rejects or sanitizes malformed lines.
+The board replies with exactly one line: `OK`, `ERR|<reason>`, or `PONG`. The website strips `|` characters from notice text before sending; the firmware also rejects or sanitizes malformed lines.
 
 ---
 
@@ -348,8 +359,8 @@ The board replies with exactly one line: `OK`, `ERR\|<reason>`, or `PONG`. The w
 - The Admin Panel's serial connection needs **Chrome/Edge on a desktop OS**; phones cannot send to the board.
 - Local mode syncs only tabs **on the same device**; cross-device posting needs Firebase mode.
 - The LCD is text-only: plain ASCII, one sentence, max 100 characters — the AI enforces this, and characters outside ASCII are removed.
-- The board stores at most **5 notices × 100 characters**; new normal notices are refused with `ERR\|QUEUE FULL`, urgent notices replace the oldest one.
-- The idle-screen "clock" is set manually via **TIME\|HH:MM** — the Uno has no RTC, so the time does not tick and resets to unset after a power cycle (notices themselves survive in EEPROM).
+- The board stores at most **5 notices × 100 characters**; new normal notices are refused with `ERR|QUEUE FULL`, urgent notices replace the oldest one.
+- The idle-screen "clock" is set manually via **TIME|HH:MM** — the Uno has no RTC, so the time does not tick and resets to unset after a power cycle (notices themselves survive in EEPROM).
 - Hardware scroll speed is fixed per boot (150–800 ms) and stored in EEPROM; the website's slider changes it live.
 - BLE modules (HM-10 and friends) are **not supported** in this version; use HC-05/HC-06.
 - Free-tier rate limits on Groq/Vercel can occasionally return "service busy" errors — retry after a few seconds.
