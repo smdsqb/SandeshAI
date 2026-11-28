@@ -544,7 +544,7 @@ input:focus, textarea:focus, select:focus {
   align-items: center;
 }
 
-.led-dot, .buzzer-dot {
+.buzzer-dot {
   width: 14px;
   height: 14px;
   border-radius: 50%;
@@ -553,7 +553,6 @@ input:focus, textarea:focus, select:focus {
   transition: background 0.1s;
 }
 
-.led-dot.on { background: #ef4444; box-shadow: 0 0 10px rgba(239, 68, 68, 0.9); }
 .buzzer-dot.on { background: #eab308; box-shadow: 0 0 10px rgba(234, 179, 8, 0.9); animation: buzzBlink 0.15s alternate infinite; }
 
 @keyframes buzzBlink {
@@ -713,6 +712,119 @@ table.data tr:hover td { background: var(--accent-dim); }
 @keyframes toastIn {
   from { opacity: 0; transform: translateY(10px) rotate(-0.8deg); }
   to   { opacity: 1; transform: translateY(0) rotate(-0.8deg); }
+}
+
+/* ---------- Board status badge (admin header) ---------- */
+.board-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  vertical-align: middle;
+  border: 2px solid;
+  border-radius: 999px;
+  padding: 4px 14px;
+  font-family: var(--font);
+  font-size: 0.95rem;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  transform: none;
+  background: #ffffff;
+  box-shadow: var(--shadow);
+}
+
+.board-badge::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.board-badge.state-off      { color: var(--pencil); border-color: var(--pencil); }
+.board-badge.state-checking { color: var(--warn); border-color: var(--warn); background: rgba(253, 224, 71, 0.25); }
+.board-badge.state-online   { color: var(--ok); border-color: var(--ok); background: rgba(34, 197, 94, 0.12); }
+.board-badge.state-offline  { color: var(--err); border-color: var(--err); background: rgba(239, 68, 68, 0.12); }
+
+/* ---------- Scan-to-post QR card ---------- */
+.qr-box {
+  background: #ffffff;
+  border: 2px dashed var(--ink-soft);
+  border-radius: var(--sketch-radius-2);
+  padding: 12px;
+  min-width: 200px;
+  min-height: 200px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.qr-box img, .qr-box canvas { display: block; }
+
+.qr-fallback {
+  font-family: "Courier New", monospace;
+  font-size: 0.85rem;
+  word-break: break-all;
+  padding: 10px;
+  color: var(--ink-soft);
+  text-align: center;
+}
+
+#qrStatus.qr-ok    { color: #14532d; background: rgba(34, 197, 94, 0.14); border: 1.5px solid var(--ok); border-radius: var(--sketch-radius-2); padding: 8px 12px; font-weight: 700; }
+#qrStatus.qr-amber { color: #713f12; background: rgba(253, 224, 71, 0.25); border: 1.5px solid var(--warn); border-radius: var(--sketch-radius-2); padding: 8px 12px; font-weight: 600; }
+
+/* ---------- Full-screen QR overlay (projector mode) ---------- */
+.qr-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(43, 53, 85, 0.92);
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.qr-overlay-inner {
+  background: #ffffff;
+  border-radius: var(--sketch-radius);
+  padding: 28px;
+  box-shadow: var(--shadow-hover);
+  text-align: center;
+  color: var(--ink-soft);
+  font-family: var(--font-hand);
+  font-size: 1.2rem;
+}
+
+.qr-overlay-inner > div { margin-bottom: 12px; }
+
+/* ---------- Urgent backlight flash on the emulated LCD ---------- */
+.lcd-frame.urgent-flash .lcd-screen {
+  animation: lcdBacklightFlash 0.3s step-start infinite;
+}
+
+@keyframes lcdBacklightFlash {
+  from { background: #15220d; }
+  to   { background: #3c5423; }
+}
+
+/* ---------- Failed notices: reason + Retry ---------- */
+.fail-reason {
+  font-size: 0.8rem;
+  color: var(--err);
+  margin-top: 5px;
+  font-weight: 600;
+}
+
+.retry-btn { margin-top: 6px; }
+
+/* ---------- Toast with an action button ---------- */
+.toast-warn { border-color: var(--warn); color: #713f12; background: #fefce8; }
+
+.toast-btn {
+  margin-left: 12px;
+  min-height: 34px;
+  padding: 4px 12px;
+  font-size: 0.88rem;
 }
 
 /* ---------- Loading dots ---------- */
