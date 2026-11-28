@@ -1,0 +1,702 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin Panel — SandeshAI</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <nav class="navbar">
+    <a class="brand" href="index.html"><span class="logo-dot">S</span>SandeshAI</a>
+    <div class="nav-links">
+      <a href="index.html">Home</a>
+      <a href="post.html">Post a Notice</a>
+      <a href="admin.html" class="active">Admin Panel</a>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <h1 style="margin-bottom: 4px;">Admin Panel</h1>
+    <p class="muted">Approve notices and send them to the board. Open this page in <strong>Chrome or Edge on a desktop/laptop</strong> for Bluetooth sending.</p>
+
+    <!-- Connection -->
+    <section class="card">
+      <h2>Board connection</h2>
+      <div class="banner banner-warn hidden" id="serialWarning">
+        This browser does not support the Web Serial API. Use <strong>Chrome or Edge on a desktop or laptop</strong> to connect to the board.
+        You can still approve notices and use the on-screen board preview.
+      </div>
+      <div class="conn-bar">
+        <button class="btn btn-primary" id="connectBtn">Connect to Board</button>
+        <span class="conn-status" id="connStatus">Disconnected</span>
+        <span class="small muted" id="reconnectInfo"></span>
+        <span class="last-reply">Last reply: <span id="lastReply">none</span></span>
+      </div>
+      <p class="hint">Connects at 9600 baud to the paired HC-05/HC-06 serial port. The board answers OK, ERR or PONG to every command.</p>
+    </section>
+
+    <!-- Live board preview -->
+    <section class="card">
+      <h2>Live board preview <span class="muted small">(16x2 LCD emulation)</span></h2>
+      <div style="display:flex; gap: 22px; flex-wrap: wrap; align-items: flex-start;">
+        <div class="lcd-frame">
+          <div class="lcd-screen" id="lcdLine1">SandeshAI       </div>
+          <div class="lcd-screen" id="lcdLine2" style="margin-top:6px;">                </div>
+          <div class="lcd-leds">
+            <span class="lcd-label">LED</span>
+            <span class="led-dot" id="ledDot"></span>
+            <span class="lcd-label">Buzzer</span>
+            <span class="buzzer-dot" id="buzzerDot"></span>
+          </div>
+        </div>
+        <div style="flex:1; min-width: 240px;">
+          <h3>Control panel</h3>
+          <div class="controls-grid">
+            <button class="btn" id="testBtn">Test message</button>
+            <button class="btn btn-err" id="clearBtn">Clear Board</button>
+            <button class="btn" id="timeBtn">Send current time</button>
+            <button class="btn btn-warn" id="emergencyBtn">Emergency Alert</button>
+          </div>
+          <div class="speed-row">
+            <label class="field-label" for="speedSlider">Scroll speed: <span id="speedValue">300</span> ms per step</label>
+            <input type="range" id="speedSlider" min="150" max="800" step="10" value="300" />
+          </div>
+          <p class="hint">Urgent notices interrupt the display, sound the buzzer pattern and blink the LED on the real board. The preview mimics all of it.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pending queue -->
+    <section class="card">
+      <div style="display:flex; align-items:center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+        <h2 style="margin:0;">Pending queue</h2>
+        <label class="toggle-row" style="margin:0;">
+          <input type="checkbox" id="autoApprove" />
+          <span>Auto-approve normal priority (urgent always needs manual approval)</span>
+        </label>
+      </div>
+      <div id="queueList" style="margin-top: 14px;"></div>
+      <p class="muted small hidden" id="queueEmpty" style="margin-top: 14px;">No pending notices right now. New submissions appear here instantly.</p>
+    </section>
+
+    <!-- Stats -->
+    <section class="card">
+      <h2>Stats</h2>
+      <div class="stats-grid" id="statsGrid"></div>
+    </section>
+
+    <!-- History -->
+    <section class="card">
+      <div style="display:flex; align-items:center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+        <h2 style="margin:0;">History &amp; log</h2>
+        <div style="display:flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+          <select id="historyFilter" style="width:auto;">
+            <option value="All">All statuses</option>
+            <option value="Pending">Pending</option>
+            <option value="Approved">Approved</option>
+            <option value="Displayed">Displayed</option>
+            <option value="Rejected">Rejected</option>
+            <option value="Failed">Failed</option>
+          </select>
+          <button class="btn btn-sm" id="csvBtn">Export as CSV</button>
+        </div>
+      </div>
+      <div class="table-scroll" style="margin-top: 14px;">
+        <table class="data" id="historyTable">
+          <thead>
+            <tr>
+              <th>Time</th><th>Original</th><th>Language</th><th>English</th>
+              <th>Category</th><th>Priority</th><th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="historyBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer>SandeshAI — Speak in any language. See it in one.</footer>
+
+  <script src="firebase-config.js"></script>
+  <script src="app.js"></script>
+  <script>
+  (function () {
+    "use strict";
+    const S = window.Sandesh;
+    const store = S.SandeshStore;
+
+    /* =====================================================
+       Part A — BoardLink: Web Serial connection to the board
+       ===================================================== */
+    const BoardLink = {
+      connected: false,
+      wasConnected: false,
+      port: null,
+      pendingAck: null,
+      lastReply: "",
+      reconnectTimer: null,
+      attempts: 0,
+      manuallyDisconnected: false,
+
+      ui: {
+        connectBtn: null, connStatus: null, reconnectInfo: null,
+        lastReply: null, serialWarning: null
+      },
+
+      initUi() {
+        this.ui.connectBtn = S.$("#connectBtn");
+        this.ui.connStatus = S.$("#connStatus");
+        this.ui.reconnectInfo = S.$("#reconnectInfo");
+        this.ui.lastReply = S.$("#lastReply");
+        this.ui.serialWarning = S.$("#serialWarning");
+        this.updateUi();
+      },
+
+      supported() { return "serial" in navigator; },
+
+      updateUi() {
+        const st = this.ui.connStatus;
+        st.textContent = this.connected ? "Connected" : "Disconnected";
+        st.classList.toggle("on", this.connected);
+        this.ui.connectBtn.textContent = this.connected ? "Disconnect" : "Connect to Board";
+        this.ui.reconnectInfo.textContent =
+          (!this.connected && this.wasConnected && !this.manuallyDisconnected && this.attempts > 0)
+            ? "Reconnect attempt #" + this.attempts + "..."
+            : "";
+      },
+
+      async connect() {
+        if (!this.supported()) {
+          S.showToast("Web Serial is not supported here. Use Chrome or Edge on a desktop.", "err");
+          return;
+        }
+        try {
+          const port = this.port || (await navigator.serial.requestPort());
+          if (!port.opened) await port.open({ baudRate: 9600 });
+          this.port = port;
+          this.connected = true;
+          this.wasConnected = true;
+          this.manuallyDisconnected = false;
+          this.attempts = 0;
+          this.stopReconnect();
+          this.updateUi();
+          this.readLoop();
+          S.showToast("Serial port opened. Pinging the board...", "ok");
+          const ack = await this.sendWithAck("PING").catch(function () { return null; });
+          if (ack === "PONG") S.showToast("Board replied PONG — link is live!", "ok");
+          else S.showToast("Port open, but no PONG yet. Check the HC-05 is paired and powered.", "info");
+        } catch (err) {
+          this.connected = false;
+          this.updateUi();
+          S.showToast("Could not open the serial port: " + err.message, "err");
+        }
+      },
+
+      async readLoop() {
+        const self = this;
+        const decoder = new TextDecoder();
+        let text = "";
+        try {
+          while (this.port && this.port.readable && this.connected) {
+            const reader = this.port.readable.getReader();
+            try {
+              while (true) {
+                const res = await reader.read();
+                if (res.done || !this.connected) break;
+                text += decoder.decode(res.value, { stream: true });
+                let idx;
+                while ((idx = text.indexOf("\n")) !== -1) {
+                  const line = text.slice(0, idx).trim();
+                  text = text.slice(idx + 1);
+                  if (line) self.handleLine(line);
+                }
+              }
+            } finally {
+              try { reader.releaseLock(); } catch (e) { /* already released */ }
+            }
+            break; // stream ended once; move to disconnect handling
+          }
+        } catch (err) {
+          console.warn("Serial read error:", err);
+        }
+        this.connected = false;
+        this.updateUi();
+        if (this.wasConnected && !this.manuallyDisconnected) {
+          S.showToast("Serial link lost — trying to reconnect automatically...", "info");
+          this.scheduleReconnect();
+        }
+      },
+
+      handleLine(line) {
+        this.lastReply = line;
+        this.ui.lastReply.textContent = line;
+        if (this.pendingAck &&
+            (line === "OK" || line === "PONG" || line.indexOf("ERR|") === 0)) {
+          const p = this.pendingAck;
+          this.pendingAck = null;
+          clearTimeout(p.timer);
+          p.resolve(line);
+        }
+      },
+
+      /* Resolves with the ack line, or null after ms timeout. */
+      waitForAck(ms) {
+        const self = this;
+        return new Promise(function (resolve) {
+          const p = { resolve: resolve };
+          p.timer = setTimeout(function () {
+            if (self.pendingAck === p) { self.pendingAck = null; resolve(null); }
+          }, ms);
+          self.pendingAck = p;
+        });
+      },
+
+      async sendRaw(line) {
+        if (!this.port || !this.port.writable) throw new Error("Serial port is not open");
+        const writer = this.port.writable.getWriter();
+        try {
+          await writer.write(new TextEncoder().encode(line + "\n"));
+        } finally {
+          writer.releaseLock();
+        }
+      },
+
+      /* Send a command and wait for OK/PONG (3 s timeout, one retry). */
+      async sendWithAck(line) {
+        if (!this.connected) throw new Error("Board is not connected");
+        let ack = null;
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          await this.sendRaw(line);
+          ack = await this.waitForAck(3000);
+          if (ack === null) continue;          // timeout — retry once
+          if (ack.indexOf("ERR|") === 0) return ack; // board refused; don't retry
+          return ack;                           // OK or PONG
+        }
+        return ack;
+      },
+
+      disconnect() {
+        this.manuallyDisconnected = true;
+        this.connected = false;
+        this.stopReconnect();
+        this.updateUi();
+        const self = this;
+        (async function () {
+          try { if (self.port) await self.port.close(); } catch (e) { /* ignore */ }
+        })();
+        S.showToast("Disconnected from the board.", "info");
+      },
+
+      scheduleReconnect() {
+        if (this.reconnectTimer) return;
+        const self = this;
+        this.reconnectTimer = setInterval(async function () {
+          if (self.connected || !self.port) return;
+          self.attempts++;
+          self.updateUi();
+          try {
+            if (!self.port.opened) await self.port.open({ baudRate: 9600 });
+            self.connected = true;
+            self.attempts = 0;
+            self.stopReconnect();
+            self.updateUi();
+            self.readLoop();
+            S.showToast("Reconnected to the board.", "ok");
+          } catch (e) { /* keep trying */ }
+        }, 3000);
+      },
+
+      stopReconnect() {
+        if (this.reconnectTimer) { clearInterval(this.reconnectTimer); this.reconnectTimer = null; }
+      }
+    };
+
+    /* =====================================================
+       Part B — lcdEmu: on-screen 16x2 LCD emulation
+       (mirrors the Arduino timing logic)
+       ===================================================== */
+    const lcdEmu = {
+      q: [],
+      cur: -1,
+      state: "idle",   // idle | pause | scroll
+      stateStart: 0,
+      lastStep: 0,
+      pos: 0,
+      interval: 300,
+      boardTime: null,
+      el1: null, el2: null, ledDot: null, buzzerDot: null,
+
+      init() {
+        this.el1 = S.$("#lcdLine1");
+        this.el2 = S.$("#lcdLine2");
+        this.ledDot = S.$("#ledDot");
+        this.buzzerDot = S.$("#buzzerDot");
+        const self = this;
+        setInterval(function () { self.tick(); }, 50);
+        this.renderIdle();
+      },
+
+      pad16(s) {
+        s = String(s === null || s === undefined ? "" : s);
+        return s.length >= 16 ? s.slice(0, 16) : s + " ".repeat(16 - s.length);
+      },
+
+      renderIdle() {
+        this.el1.textContent = this.pad16("SandeshAI");
+        this.el2.textContent = this.pad16(this.boardTime || "");
+      },
+
+      beginNotice() {
+        this.state = "pause";
+        this.stateStart = performance.now();
+        this.pos = 0;
+        this.render();
+      },
+
+      push(n) {
+        this.q.push(n);
+        if (this.q.length > 5) this.q.shift();
+        if (n.priority === 2) {
+          // Urgent: interrupt whatever is showing right now
+          this.cur = this.q.length - 1;
+          this.beginNotice();
+          this.triggerBuzzer();
+        } else if (this.state === "idle" || this.cur === -1) {
+          this.cur = this.q.length - 1;
+          this.beginNotice();
+        }
+      },
+
+      triggerBuzzer() {
+        const dot = this.buzzerDot;
+        dot.classList.add("on");
+        setTimeout(function () { dot.classList.remove("on"); }, 900);
+      },
+
+      clear() {
+        this.q = [];
+        this.cur = -1;
+        this.state = "idle";
+        this.ledDot.classList.remove("on");
+        this.renderIdle();
+      },
+
+      setLed(on) { this.ledDot.classList.toggle("on", on); },
+
+      tick() {
+        const now = performance.now();
+        if (this.q.length === 0) {
+          if (this.state !== "idle") { this.state = "idle"; this.renderIdle(); }
+          this.setLed(false);
+          return;
+        }
+        if (this.cur < 0 || this.cur >= this.q.length) this.cur = 0;
+        const n = this.q[this.cur];
+        if (this.state === "pause" && now - this.stateStart >= 1000) {
+          this.state = "scroll";
+          this.lastStep = now;
+        } else if (this.state === "scroll" && now - this.lastStep >= this.interval) {
+          this.lastStep = now;
+          this.pos++;
+          if (this.pos > n.text.length) {
+            // finished: advance to the next notice, restart with 1 s pause
+            this.cur = (this.cur + 1) % this.q.length;
+            this.beginNotice();
+          }
+        }
+        if (this.state !== "idle") this.render();
+        this.setLed(n.priority === 2 && this.state !== "idle");
+      },
+
+      render() {
+        const n = this.q[this.cur];
+        if (!n) return;
+        let head = (n.category || "GENERAL") + (n.priority === 2 ? " !!" : "");
+        this.el1.textContent = this.pad16(head);
+        let line2 = "";
+        for (let i = 0; i < 16; i++) {
+          const idx = this.pos + i;
+          line2 += idx < n.text.length ? n.text[idx] : " ";
+        }
+        this.el2.textContent = line2;
+      }
+    };
+
+    /* =====================================================
+       Part C — notices: queue, approvals, history, stats
+       ===================================================== */
+    let notices = [];
+    let knownIds = new Set();
+    let firstSnapshot = true;
+    let editingId = null;
+    let autoApprove = localStorage.getItem("sandeshai.autoApprove") === "1";
+
+    const autoApproveBox = S.$("#autoApprove");
+    autoApproveBox.checked = autoApprove;
+    autoApproveBox.addEventListener("change", function () {
+      autoApprove = autoApproveBox.checked;
+      localStorage.setItem("sandeshai.autoApprove", autoApprove ? "1" : "0");
+      S.showToast(autoApprove ? "Auto-approve for normal priority is ON." : "Auto-approve is OFF.", "info");
+    });
+
+    function onNotices(list) {
+      notices = list;
+      renderQueue();
+      renderHistory();
+      renderStats();
+      if (!firstSnapshot) checkAutoApprove();
+      notices.forEach(function (n) { knownIds.add(n.id); });
+      firstSnapshot = false;
+    }
+
+    function checkAutoApprove() {
+      notices.forEach(function (n) {
+        if (!knownIds.has(n.id) && n.status === "Pending" && autoApprove && n.priority === 0) {
+          approveNotice(n.id);
+        }
+      });
+    }
+
+    function priorityLabel(p) {
+      return p === 2 ? "Urgent" : p === 1 ? "Important" : "Normal";
+    }
+
+    function renderQueue() {
+      const holder = S.$("#queueList");
+      const emptyMsg = S.$("#queueEmpty");
+      const pending = notices
+        .filter(function (n) { return n.status === "Pending"; })
+        .sort(function (a, b) { return a.createdAt - b.createdAt; });
+      emptyMsg.classList.toggle("hidden", pending.length > 0);
+      holder.innerHTML = "";
+      pending.forEach(function (n) {
+        const div = document.createElement("div");
+        div.className = "queue-item" + (n.priority === 2 ? " urgent" : "");
+        let inner =
+          '<div class="top-row">' +
+            '<span class="badge badge-lang">' + S.escapeHtml(S.langName(n.language)) + "</span>" +
+            '<span class="badge badge-cat">' + S.escapeHtml(n.category) + "</span>" +
+            '<span class="badge pri-' + n.priority + '">Priority: ' + priorityLabel(n.priority) + "</span>" +
+            '<span class="queue-time">' + S.escapeHtml(S.fmtTime(n.createdAt)) + "</span>" +
+          "</div>" +
+          '<div class="original">Original: ' + S.escapeHtml(n.original) + "</div>";
+        if (editingId === n.id) {
+          inner +=
+            '<input type="text" id="editInput" maxlength="100" value="' + S.escapeHtml(n.english) + '" />' +
+            '<div class="char-counter">' + n.english.length + " / 100</div>" +
+            '<div class="actions">' +
+              '<button class="btn btn-sm btn-ok" data-act="save" data-id="' + n.id + '">Save</button>' +
+              '<button class="btn btn-sm" data-act="cancel">Cancel</button>' +
+            "</div>";
+        } else {
+          inner +=
+            '<div class="english-line">' + S.escapeHtml(n.english) + "</div>" +
+            '<div class="actions">' +
+              '<button class="btn btn-sm btn-ok" data-act="approve" data-id="' + n.id + '">Approve</button>' +
+              '<button class="btn btn-sm btn-err" data-act="reject" data-id="' + n.id + '">Reject</button>' +
+              '<button class="btn btn-sm" data-act="edit" data-id="' + n.id + '">Edit</button>' +
+            "</div>";
+        }
+        div.innerHTML = inner;
+        holder.appendChild(div);
+      });
+    }
+
+    S.$("#queueList").addEventListener("click", async function (ev) {
+      const btn = ev.target.closest("button");
+      if (!btn) return;
+      const act = btn.getAttribute("data-act");
+      const id = btn.getAttribute("data-id");
+      if (act === "approve" && id) await approveNotice(id);
+      else if (act === "reject" && id) await store.updateNotice(id, { status: "Rejected" });
+      else if (act === "edit" && id) { editingId = id; renderQueue(); const inp = S.$("#editInput"); if (inp) inp.focus(); }
+      else if (act === "cancel") { editingId = null; renderQueue(); }
+      else if (act === "save" && id) {
+        const inp = S.$("#editInput");
+        const cleaned = S.cleanBoardText(inp ? inp.value : "", 100);
+        if (!cleaned) { S.showToast("The English text is empty.", "err"); return; }
+        editingId = null;
+        await store.updateNotice(id, { english: cleaned });
+        S.showToast("Notice updated.", "ok");
+      }
+    });
+
+    /* Approve, then send to the board; mark Displayed or Failed. */
+    async function approveNotice(id) {
+      const n = notices.find(function (x) { return x.id === id; });
+      if (!n || n.status !== "Pending") return;
+      await store.updateNotice(id, { status: "Approved" });
+      const result = await sendNoticeToBoard(n);
+      if (result.sent) {
+        await store.updateNotice(id, { status: "Displayed" });
+        lcdEmu.push({ category: n.category, priority: n.priority, text: S.cleanBoardText(n.english, 100) });
+        S.showToast("Displayed on the board.", "ok");
+      } else if (result.error) {
+        await store.updateNotice(id, { status: "Failed" });
+        S.showToast("Board refused the notice: " + result.error, "err");
+      } else {
+        // Not connected — still show it on the on-screen preview so demos work.
+        lcdEmu.push({ category: n.category, priority: n.priority, text: S.cleanBoardText(n.english, 100) });
+        S.showToast("Board not connected — approved, showing on the preview only.", "info");
+      }
+    }
+
+    /* Returns { sent: true } | { sent: false, error: "..." } | { sent: false, error: null } */
+    async function sendNoticeToBoard(n) {
+      if (!BoardLink.connected) return { sent: false, error: null };
+      const line = "NOTICE|" + (Number(n.priority) || 0) + "|" + (n.category || "GENERAL") + "|" + S.cleanBoardText(n.english, 100);
+      try {
+        const ack = await BoardLink.sendWithAck(line);
+        if (ack && ack.indexOf("OK") === 0) return { sent: true };
+        return { sent: false, error: ack || "no acknowledgement from the board" };
+      } catch (err) {
+        return { sent: false, error: err.message };
+      }
+    }
+
+    /* ---------- History ---------- */
+    function renderHistory() {
+      const filter = S.$("#historyFilter").value;
+      const body = S.$("#historyBody");
+      const rows = notices
+        .filter(function (n) { return filter === "All" || n.status === filter; })
+        .sort(function (a, b) { return b.createdAt - a.createdAt; });
+      body.innerHTML = rows.map(function (n) {
+        return "<tr>" +
+          "<td>" + S.escapeHtml(S.fmtTime(n.createdAt)) + "</td>" +
+          "<td>" + S.escapeHtml(n.original) + "</td>" +
+          "<td>" + S.escapeHtml(S.langName(n.language)) + "</td>" +
+          "<td>" + S.escapeHtml(n.english) + "</td>" +
+          "<td>" + S.escapeHtml(n.category) + "</td>" +
+          '<td class="pri-' + n.priority + '">' + priorityLabel(n.priority) + "</td>" +
+          '<td><span class="pill pill-' + n.status + '">' + n.status + "</span></td>" +
+        "</tr>";
+      }).join("");
+    }
+    S.$("#historyFilter").addEventListener("change", renderHistory);
+
+    S.$("#csvBtn").addEventListener("click", function () {
+      const rows = notices.slice().sort(function (a, b) { return a.createdAt - b.createdAt; })
+        .map(function (n) {
+          return [
+            new Date(n.createdAt).toISOString(),
+            n.original, S.langName(n.language), n.english,
+            n.category, priorityLabel(n.priority), n.status
+          ];
+        });
+      S.downloadCsv("sandeshai-history.csv",
+        ["Time", "Original", "Language", "English", "Category", "Priority", "Status"], rows);
+    });
+
+    /* ---------- Stats ---------- */
+    function renderStats() {
+      const total = notices.length;
+      const counts = { te: 0, hi: 0, en: 0 };
+      let urgent = 0, rejected = 0;
+      notices.forEach(function (n) {
+        if (counts[n.language] !== undefined) counts[n.language]++;
+        if (n.priority === 2) urgent++;
+        if (n.status === "Rejected") rejected++;
+      });
+      const cards = [
+        { num: total, label: "Total notices" },
+        { num: counts.te, label: "Telugu" },
+        { num: counts.hi, label: "Hindi" },
+        { num: counts.en, label: "English" },
+        { num: urgent, label: "Urgent" },
+        { num: rejected, label: "Rejected" }
+      ];
+      S.$("#statsGrid").innerHTML = cards.map(function (c) {
+        return '<div class="stat-card"><div class="stat-num">' + c.num + '</div><div class="stat-label">' + c.label + "</div></div>";
+      }).join("");
+    }
+
+    /* ---------- Control panel ---------- */
+    S.$("#connectBtn").addEventListener("click", function () {
+      if (BoardLink.connected) BoardLink.disconnect();
+      else BoardLink.connect();
+    });
+
+    S.$("#testBtn").addEventListener("click", async function () {
+      const line = "NOTICE|0|GENERAL|Test message from SandeshAI website";
+      lcdEmu.push({ category: "GENERAL", priority: 0, text: "Test message from SandeshAI website" });
+      if (BoardLink.connected) {
+        try {
+          const ack = await BoardLink.sendWithAck(line);
+          S.showToast(ack && ack.indexOf("OK") === 0 ? "Test message accepted by the board." : "Board reply: " + ack, "info");
+        } catch (err) { S.showToast(err.message, "err"); }
+      } else {
+        S.showToast("Preview only — board not connected.", "info");
+      }
+    });
+
+    S.$("#clearBtn").addEventListener("click", async function () {
+      lcdEmu.clear();
+      if (BoardLink.connected) {
+        try {
+          const ack = await BoardLink.sendWithAck("CLEAR");
+          S.showToast(ack && ack.indexOf("OK") === 0 ? "Board cleared." : "Board reply: " + ack, "info");
+        } catch (err) { S.showToast(err.message, "err"); }
+      } else {
+        S.showToast("Preview cleared — board not connected.", "info");
+      }
+    });
+
+    S.$("#timeBtn").addEventListener("click", async function () {
+      const hhmm = new Date().toTimeString().slice(0, 5);
+      lcdEmu.boardTime = hhmm;
+      if (lcdEmu.state === "idle") lcdEmu.renderIdle();
+      if (BoardLink.connected) {
+        try {
+          const ack = await BoardLink.sendWithAck("TIME|" + hhmm);
+          S.showToast(ack && ack.indexOf("OK") === 0 ? "Time " + hhmm + " sent to the board." : "Board reply: " + ack, "info");
+        } catch (err) { S.showToast(err.message, "err"); }
+      } else {
+        S.showToast("Preview time set to " + hhmm + " — board not connected.", "info");
+      }
+    });
+
+    const speedSlider = S.$("#speedSlider");
+    const speedValue = S.$("#speedValue");
+    speedSlider.addEventListener("input", function () { speedValue.textContent = speedSlider.value; });
+    speedSlider.addEventListener("change", async function () {
+      const v = Number(speedSlider.value);
+      lcdEmu.interval = v;
+      if (BoardLink.connected) {
+        try { await BoardLink.sendWithAck("SPEED|" + v); S.showToast("Scroll speed set to " + v + " ms.", "ok"); }
+        catch (err) { S.showToast(err.message, "err"); }
+      }
+    });
+
+    S.$("#emergencyBtn").addEventListener("click", async function () {
+      const text = window.prompt("Urgent message to display immediately (max 100 characters):", "Emergency! Please move to the ground floor calmly.");
+      if (!text) return;
+      const clean = S.cleanBoardText(text, 100);
+      if (!clean) { S.showToast("The message is empty after cleaning.", "err"); return; }
+      lcdEmu.push({ category: "URGENT", priority: 2, text: clean });
+      if (BoardLink.connected) {
+        try {
+          const ack = await BoardLink.sendWithAck("NOTICE|2|URGENT|" + clean);
+          S.showToast(ack && ack.indexOf("OK") === 0 ? "Emergency alert accepted by the board." : "Board reply: " + ack, "ok");
+        } catch (err) { S.showToast(err.message, "err"); }
+      } else {
+        S.showToast("Emergency alert shown on preview — board not connected.", "info");
+      }
+    });
+
+    /* ---------- Init ---------- */
+    BoardLink.initUi();
+    lcdEmu.init();
+    if (!BoardLink.supported()) {
+      S.$("#serialWarning").classList.remove("hidden");
+      S.$("#connectBtn").disabled = true;
+    }
+    store.init().then(function (mode) {
+      store.subscribe(onNotices);
+      console.info("SandeshAI admin running in " + mode + " mode.");
+    });
+  })();
+  </script>
+</body>
+</html>

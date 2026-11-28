@@ -1,0 +1,9 @@
+{
+  "name": "sandeshai",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AI-powered, multilingual, Bluetooth-connected digital notice board (website + Vercel serverless API).",
+  "engines": {
+    "node": ">=18"
+  }
+}

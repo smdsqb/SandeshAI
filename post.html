@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Post a Notice — SandeshAI</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <nav class="navbar">
+    <a class="brand" href="index.html"><span class="logo-dot">S</span>SandeshAI</a>
+    <div class="nav-links">
+      <a href="index.html">Home</a>
+      <a href="post.html" class="active">Post a Notice</a>
+      <a href="admin.html">Admin Panel</a>
+    </div>
+  </nav>
+
+  <main class="wrap" style="max-width: 760px;">
+    <h1 style="margin-bottom: 4px;">Post a Notice</h1>
+    <p class="muted">Type or speak in Telugu, Hindi or English. The AI will translate it to English and shorten it for the board.</p>
+
+    <!-- Step 1: write or speak -->
+    <section class="card">
+      <h2>1. Write your notice</h2>
+
+      <label class="field-label" for="accessCode">Access code (optional)</label>
+      <input type="password" id="accessCode" placeholder="Only needed if the admin set a POST_CODE" autocomplete="off" />
+
+      <label class="field-label" for="noticeText">Your notice</label>
+      <textarea id="noticeText" placeholder="Example (Telugu): రేపు ఉదయం 10 గంటలకు ల్యాబ్ లో ఫిజిక్స్ టెస్ట్ ఉంది&#10;Example (Hindi): कल सुबह 10 बजे लैब में फिजिक्स टेस्ट है&#10;Example (English): Physics test in Lab 2 tomorrow at 10 AM"></textarea>
+
+      <div class="form-row" style="margin-top: 16px; align-items: center;">
+        <div style="flex: 0 0 auto; text-align: center;">
+          <button class="btn btn-mic" id="micBtn" title="Record a voice notice" aria-label="Record a voice notice">MIC_ICON</button>
+          <div class="small muted" id="micStatus">Tap to speak</div>
+        </div>
+        <div>
+          <label class="field-label" for="langSelect">Voice language</label>
+          <select id="langSelect">
+            <option value="auto">Auto-detect</option>
+            <option value="te">Telugu</option>
+            <option value="hi">Hindi</option>
+            <option value="en">English</option>
+          </select>
+        </div>
+        <div style="flex: 2 1 220px;">
+          <button class="btn btn-primary" id="processBtn" style="width: 100%;">Process with AI</button>
+        </div>
+      </div>
+      <p class="hint">Recording stops automatically after 30 seconds. If the microphone is unavailable, voice input falls back to the browser speech engine (Chrome/Edge).</p>
+    </section>
+
+    <!-- Step 2: AI preview -->
+    <section class="card hidden" id="previewCard">
+      <h2>2. Check the AI version</h2>
+
+      <div class="preview-grid">
+        <div class="preview-item">
+          <div class="k">Detected language</div>
+          <div class="v" id="pvLanguage">—</div>
+        </div>
+        <div class="preview-item">
+          <div class="k">Category</div>
+          <div class="v" id="pvCategory">—</div>
+        </div>
+        <div class="preview-item">
+          <div class="k">Priority</div>
+          <div class="v" id="pvPriority">—</div>
+        </div>
+        <div class="preview-item">
+          <div class="k">Original text</div>
+          <div class="v" id="pvOriginal">—</div>
+        </div>
+      </div>
+
+      <label class="field-label" for="englishInput">English version for the board (editable, max 100 characters)</label>
+      <input type="text" id="englishInput" maxlength="100" />
+      <div class="char-counter" id="charCounter">0 / 100</div>
+
+      <div class="banner banner-err hidden" id="flagBanner"></div>
+
+      <div class="form-row" style="margin-top: 14px;">
+        <button class="btn btn-primary" id="submitBtn">Submit for Approval</button>
+        <button class="btn btn-ghost" id="discardBtn">Discard</button>
+      </div>
+    </section>
+
+    <!-- Step 3: live status -->
+    <section class="card hidden" id="statusCard">
+      <h2>3. Submitted</h2>
+      <div class="banner banner-ok" id="confirmMsg">Thank you! Your notice was sent to the admin for approval.</div>
+      <p style="margin: 14px 0 6px;"><strong>Status:</strong> <span class="pill pill-Pending" id="liveStatus">Pending</span></p>
+      <p class="muted small" id="statusNote">This page updates automatically as the admin reviews your notice.</p>
+    </section>
+  </main>
+
+  <footer>SandeshAI — Speak in any language. See it in one.</footer>
+
+  <script src="firebase-config.js"></script>
+  <script src="app.js"></script>
+  <script>
+  (function () {
+    "use strict";
+    const S = window.Sandesh;
+    const store = S.SandeshStore;
+
+    const ta = $("#noticeText");
+    const codeInput = $("#accessCode");
+    const langSelect = $("#langSelect");
+    const micBtn = $("#micBtn");
+    const micStatus = $("#micStatus");
+    const processBtn = $("#processBtn");
+    const previewCard = $("#previewCard");
+    const flagBanner = $("#flagBanner");
+    const englishInput = $("#englishInput");
+    const charCounter = $("#charCounter");
+    const submitBtn = $("#submitBtn");
+    const statusCard = $("#statusCard");
+    const liveStatus = $("#liveStatus");
+
+    micBtn.textContent = "\uD83C\uDFA4"; // microphone emoji fallback replaced by SVG below if needed
+
+    /* ---------- AI processing ---------- */
+    let aiResult = null;
+
+    processBtn.addEventListener("click", async function () {
+      const text = ta.value.trim();
+      if (!text) { S.showToast("Please type or speak a notice first.", "err"); return; }
+      processBtn.disabled = true;
+      processBtn.classList.add("loading-dots");
+      processBtn.textContent = "Processing";
+      try {
+        aiResult = await S.apiProcess(text, codeInput.value.trim());
+        renderPreview(aiResult);
+      } catch (err) {
+        S.showToast(err.message, "err");
+      } finally {
+        processBtn.disabled = false;
+        processBtn.classList.remove("loading-dots");
+        processBtn.textContent = "Process with AI";
+      }
+    });
+
+    function priorityLabel(p) {
+      return p === 2 ? "2 — Urgent" : p === 1 ? "1 — Important" : "0 — Normal";
+    }
+
+    function renderPreview(r) {
+      $("#pvLanguage").textContent = S.langName(r.language) + " (" + r.language + ")";
+      $("#pvCategory").textContent = r.category;
+      $("#pvPriority").textContent = priorityLabel(r.priority);
+      $("#pvOriginal").textContent = r.original || ta.value.trim();
+      englishInput.value = r.short_text || r.english || "";
+      updateCounter();
+
+      if (r.flagged) {
+        flagBanner.innerHTML = "<strong>This notice was flagged as inappropriate.</strong><br>" +
+          S.escapeHtml(r.flag_reason || "The AI detected content that is not allowed on the board.") +
+          "<br>You can edit the notice and try again. Submission is blocked.";
+        flagBanner.classList.remove("hidden");
+        submitBtn.disabled = true;
+      } else {
+        flagBanner.classList.add("hidden");
+        submitBtn.disabled = false;
+      }
+      previewCard.classList.remove("hidden");
+      previewCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    function updateCounter() {
+      const len = englishInput.value.length;
+      charCounter.textContent = len + " / 100";
+      charCounter.classList.toggle("over", len > 100);
+    }
+    englishInput.addEventListener("input", updateCounter);
+
+    $("#discardBtn").addEventListener("click", function () {
+      previewCard.classList.add("hidden");
+      aiResult = null;
+    });
+
+    /* ---------- Submit for approval ---------- */
+    submitBtn.addEventListener("click", async function () {
+      if (!aiResult) return;
+      const english = S.cleanBoardText(englishInput.value, 100);
+      if (!english) { S.showToast("The English version is empty.", "err"); return; }
+      if (aiResult.flagged) { S.showToast("This notice was flagged and cannot be submitted.", "err"); return; }
+      submitBtn.disabled = true;
+      try {
+        const id = await store.addNotice({
+          original: aiResult.original || ta.value.trim(),
+          language: aiResult.language,
+          english: english,
+          category: aiResult.category,
+          priority: aiResult.priority,
+          flagged: false,
+          flagReason: "",
+          status: "Pending"
+        });
+        previewCard.classList.add("hidden");
+        statusCard.classList.remove("hidden");
+        statusCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        trackStatus(id);
+        S.showToast("Notice submitted for approval!", "ok");
+        ta.value = "";
+      } catch (err) {
+        S.showToast("Could not save the notice: " + err.message, "err");
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+
+    /* Live status tracking for the submitted notice. */
+    function trackStatus(id) {
+      const notes = {
+        Pending:   "Waiting for the admin to review it.",
+        Approved:  "The admin approved it and is sending it to the board.",
+        Displayed: "It is now showing on the notice board!",
+        Rejected:  "The admin rejected this notice. Please contact them for details.",
+        Failed:    "It could not reach the board. The admin will retry."
+      };
+      store.subscribe(function (list) {
+        const n = list.find(function (x) { return x.id === id; });
+        if (!n) return;
+        liveStatus.textContent = n.status;
+        liveStatus.className = "pill pill-" + n.status;
+        $("#statusNote").textContent = notes[n.status] || "";
+        $("#confirmMsg").className = "banner " + (n.status === "Rejected" || n.status === "Failed" ? "banner-err" : "banner-ok");
+      });
+    }
+
+    /* ---------- Voice input ---------- */
+    let recorder = null;
+    let recording = false;
+    let speechRec = null;
+
+    function setMicIdle(text) {
+      recording = false;
+      micBtn.classList.remove("recording");
+      micStatus.textContent = text || "Tap to speak";
+    }
+
+    micBtn.addEventListener("click", async function () {
+      if (recording) {
+        // Manual stop
+        if (recorder) {
+          try {
+            const result = await recorder.stop();
+            if (result) await sendAudio(result);
+          } catch (err) { S.showToast(err.message, "err"); }
+        }
+        setMicIdle();
+        return;
+      }
+      // Start recording (MediaRecorder first, Web Speech as fallback)
+      const lang = langSelect.value;
+      try {
+        recorder = new S.VoiceRecorder(30);
+        recorder.onAutoStop = function (result) {
+          setMicIdle("Stopped (30 s limit)");
+          if (result) sendAudio(result);
+        };
+        recording = true;
+        micBtn.classList.add("recording");
+        micStatus.textContent = "Recording... tap to stop";
+        await recorder.start();
+      } catch (mediaErr) {
+        console.warn("MediaRecorder failed, trying Web Speech:", mediaErr);
+        startWebSpeech(lang);
+      }
+    });
+
+    async function sendAudio(result) {
+      micStatus.textContent = "Transcribing...";
+      try {
+        const lang = langSelect.value === "auto" ? "" : langSelect.value;
+        const out = await S.apiTranscribe(result.base64, result.mimeType, lang);
+        ta.value = (ta.value ? ta.value + " " : "") + out.text;
+        S.showToast("Voice converted to text.", "ok");
+      } catch (err) {
+        console.warn("Transcribe API failed, trying Web Speech:", err);
+        const lang = langSelect.value;
+        startWebSpeech(lang, err.message);
+      }
+    }
+
+    function startWebSpeech(lang, apiError) {
+      speechRec = S.webSpeechListen(
+        lang,
+        function (transcript) {
+          ta.value = (ta.value ? ta.value + " " : "") + transcript;
+          setMicIdle("Captured by browser speech engine");
+          S.showToast("Voice captured.", "ok");
+        },
+        function (err) {
+          setMicIdle("Tap to speak");
+          S.showToast((apiError ? apiError + " " : "") + err.message, "err");
+        }
+      );
+      if (speechRec) {
+        recording = true;
+        micBtn.classList.add("recording");
+        micStatus.textContent = "Listening (browser engine)...";
+      }
+    }
+
+    /* ---------- Init storage ---------- */
+    store.init().then(function (mode) {
+      if (mode === "local") {
+        console.info("SandeshAI running in Local mode. Open admin.html in another tab on this device.");
+      } else {
+        console.info("SandeshAI running in Firebase mode.");
+      }
+    });
+  })();
+  </script>
+</body>
+</html>
