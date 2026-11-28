@@ -87,7 +87,7 @@ sandeshai/
 3. Give it any name (for example `sandeshai`) and copy the key — it starts with `gsk_`. **Copy it now; it is shown only once.**
 4. Keep the key private. It will be stored only as an environment variable in Vercel — never in the website code.
 
-The project uses two AI models. Their names are read from the environment variables `GROQ_MODEL` (text) and `GROQ_STT_MODEL` (speech). Sensible defaults are built in (`llama-3.3-70b-versatile` and `whisper-large-v3`), but **model names change over time — verify the current names in the [Groq documentation](https://console.groq.com/docs/models)** and set the variables accordingly if needed.
+The project uses two AI models. Their names are read from the environment variables `GROQ_MODEL` (text) and `GROQ_STT_MODEL` (speech). Sensible defaults are built in (`openai/gpt-oss-120b` for text and `whisper-large-v3` for speech), but **model names change over time — verify the current names in the [Groq documentation](https://console.groq.com/docs/models)** and set the variables accordingly if needed.
 
 ---
 
@@ -117,7 +117,7 @@ Make sure the folder layout on GitHub matches the structure shown above: the two
    | Name | Value | Required? |
    |---|---|---|
    | `GROQ_API_KEY` | Your `gsk_...` key from section 3 | **Yes** |
-   | `GROQ_MODEL` | Text model name, e.g. `llama-3.3-70b-versatile` (verify in Groq docs) | No (has a default) |
+   | `GROQ_MODEL` | Text model name, e.g. `openai/gpt-oss-120b` (verify in Groq docs) | No (has a default) |
    | `GROQ_STT_MODEL` | Speech model name, e.g. `whisper-large-v3` (verify in Groq docs) | No (has a default) |
    | `POST_CODE` | Any word/number you choose (e.g. `hello123`). Users must type it on the post page. **Leave this variable out entirely to disable the access code.** | No |
 
