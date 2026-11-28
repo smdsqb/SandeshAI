@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Admin Panel — SandeshAI</title>
   <link rel="stylesheet" href="styles.css" />
+  <!-- Pinned QR library (qrcodejs 1.0.0 from cdnjs). If it fails to load,
+       the QR card falls back to showing the URL as plain text. -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 </head>
 <body>
   <nav class="navbar">
@@ -17,7 +20,7 @@
   </nav>
 
   <main class="wrap">
-    <h1 style="margin-bottom: 4px;">Admin Panel</h1>
+    <h1 style="margin-bottom: 4px;">Admin Panel <span class="board-badge state-off" id="boardBadge">Not connected</span></h1>
     <p class="muted">Approve notices and send them to the board. Open this page in <strong>Chrome or Edge on a desktop/laptop</strong> for Bluetooth sending.</p>
 
     <!-- Connection -->
@@ -30,10 +33,34 @@
       <div class="conn-bar">
         <button class="btn btn-primary" id="connectBtn">Connect to Board</button>
         <span class="conn-status" id="connStatus">Disconnected</span>
+        <span class="small muted" id="clockSyncInfo"></span>
         <span class="small muted" id="reconnectInfo"></span>
         <span class="last-reply">Last reply: <span id="lastReply">none</span></span>
       </div>
-      <p class="hint">Connects at 9600 baud to the paired HC-05/HC-06 serial port. The board answers OK, ERR or PONG to every command.</p>
+      <p class="hint">Connects at 9600 baud to the paired HC-05/HC-06 serial port. The board answers OK, ERR or PONG to every command. The site pings the board every 30 seconds and syncs the clock every 10 minutes while connected.</p>
+    </section>
+
+    <!-- Scan to post (QR code) -->
+    <section class="card" id="qrCard">
+      <h2>Scan to post a notice</h2>
+      <div style="display:flex; gap: 24px; flex-wrap: wrap; align-items: flex-start;">
+        <div class="qr-box" id="qrBox"></div>
+        <div style="flex:1; min-width: 260px;">
+          <div class="last-reply" id="qrUrlText" style="word-break: break-all; display:block;"></div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:12px;">
+            <button class="btn btn-sm" id="copyLinkBtn">Copy link</button>
+            <button class="btn btn-sm" id="bigQrBtn">Full screen QR</button>
+          </div>
+          <div class="banner banner-warn hidden" id="qrPrivateWarn" style="margin-top:14px;">
+            This address only works on <strong>this</strong> computer — phones cannot reach it.
+            Paste the public (Vercel) address below, e.g. <code>https://your-site.vercel.app</code>.
+          </div>
+          <label class="field-label" for="publicUrlInput">Public site URL</label>
+          <input type="text" id="publicUrlInput" placeholder="https://your-site.vercel.app" />
+          <p class="hint">Saved on this laptop. The QR always points to <strong>&lt;public site URL&gt;/post.html</strong>.</p>
+          <p class="hint" id="qrStatus"></p>
+        </div>
+      </div>
     </section>
 
     <!-- Live board preview -->
@@ -44,8 +71,6 @@
           <div class="lcd-screen" id="lcdLine1">SandeshAI       </div>
           <div class="lcd-screen" id="lcdLine2" style="margin-top:6px;">                </div>
           <div class="lcd-leds">
-            <span class="lcd-label">LED</span>
-            <span class="led-dot" id="ledDot"></span>
             <span class="lcd-label">Buzzer</span>
             <span class="buzzer-dot" id="buzzerDot"></span>
           </div>
@@ -62,7 +87,7 @@
             <label class="field-label" for="speedSlider">Scroll speed: <span id="speedValue">300</span> ms per step</label>
             <input type="range" id="speedSlider" min="150" max="800" step="10" value="300" />
           </div>
-          <p class="hint">Urgent notices interrupt the display, sound the buzzer pattern and blink the LED on the real board. The preview mimics all of it.</p>
+          <p class="hint">Urgent notices interrupt the display, sound the buzzer pattern and flash the LCD backlight on the real board. The preview mimics all of it, including the category icons.</p>
         </div>
       </div>
     </section>
@@ -118,6 +143,14 @@
 
   <footer>SandeshAI — Speak in any language. See it in one.</footer>
 
+  <!-- Full-screen QR overlay for projectors. Click or Escape closes it. -->
+  <div class="qr-overlay hidden" id="qrOverlay">
+    <div class="qr-overlay-inner">
+      <div id="qrBigBox"></div>
+      <p>Press Escape or click anywhere to close</p>
+    </div>
+  </div>
+
   <script src="firebase-config.js"></script>
   <script src="app.js"></script>
   <script>
@@ -126,8 +159,15 @@
     const S = window.Sandesh;
     const store = S.SandeshStore;
 
+    /* Heartbeat and clock-sync rhythm (timestamps, not interval counts). */
+    const PING_EVERY_MS  = 30000;    // heartbeat while connected
+    const CLOCK_EVERY_MS = 600000;   // TIME|HH:MM every 10 minutes
+    const PONG_TIMEOUT_MS = 3000;    // a PONG must arrive within 3 seconds
+
     /* =====================================================
        Part A — BoardLink: Web Serial connection to the board
+       Every serial write funnels through ONE promise queue
+       (sendWithAck), so a heartbeat never overlaps a NOTICE.
        ===================================================== */
     const BoardLink = {
       connected: false,
@@ -139,9 +179,22 @@
       attempts: 0,
       manuallyDisconnected: false,
 
+      /* Health / heartbeat state */
+      boardOnline: false,      // true after the first successful PONG
+      offline: false,          // true after 2 consecutive missed heartbeats
+      missedPongs: 0,
+      lastPingAt: 0,
+      lastClockAt: 0,
+      clockSynced: false,
+      lastRtt: null,
+      lastReplyAt: 0,
+      _reader: null,
+      _queueTail: Promise.resolve(),
+      _inFlight: 0,
+
       ui: {
         connectBtn: null, connStatus: null, reconnectInfo: null,
-        lastReply: null, serialWarning: null
+        lastReply: null, serialWarning: null, badge: null, clockSync: null
       },
 
       initUi() {
@@ -150,7 +203,10 @@
         this.ui.reconnectInfo = S.$("#reconnectInfo");
         this.ui.lastReply = S.$("#lastReply");
         this.ui.serialWarning = S.$("#serialWarning");
+        this.ui.badge = S.$("#boardBadge");
+        this.ui.clockSync = S.$("#clockSyncInfo");
         this.updateUi();
+        this.updateBadge();
       },
 
       supported() { return "serial" in navigator; },
@@ -166,6 +222,30 @@
             : "";
       },
 
+      /* Four badge states: grey / amber / green / red. */
+      updateBadge() {
+        const b = this.ui.badge;
+        if (!b) return;
+        let cls = "board-badge state-off";
+        let txt = "Not connected";
+        if (this.offline) { cls = "board-badge state-offline"; txt = "Offline"; }
+        else if (this.connected && !this.boardOnline) { cls = "board-badge state-checking"; txt = "Checking"; }
+        else if (this.connected && this.boardOnline) {
+          cls = "board-badge state-online";
+          txt = "Board online" + (this.lastRtt !== null ? " · " + this.lastRtt + " ms" : "");
+        }
+        b.className = cls;
+        b.textContent = txt;
+      },
+
+      /* Appends "last reply Ns ago" — driven by timestamps, safe in background tabs. */
+      refreshBadgeText() {
+        if (!(this.connected && this.boardOnline) || !this.lastReplyAt) return;
+        const ago = Math.max(0, Math.round((Date.now() - this.lastReplyAt) / 1000));
+        const rtt = this.lastRtt !== null ? " · " + this.lastRtt + " ms" : "";
+        this.ui.badge.textContent = "Board online" + rtt + " · last reply " + ago + "s ago";
+      },
+
       async connect() {
         if (!this.supported()) {
           S.showToast("Web Serial is not supported here. Use Chrome or Edge on a desktop.", "err");
@@ -179,17 +259,41 @@
           this.wasConnected = true;
           this.manuallyDisconnected = false;
           this.attempts = 0;
+          this.boardOnline = false;
+          this.offline = false;
+          this.missedPongs = 0;
+          this.lastPingAt = Date.now();
           this.stopReconnect();
           this.updateUi();
+          this.updateBadge();
           this.readLoop();
           S.showToast("Serial port opened. Pinging the board...", "ok");
+          const t0 = Date.now();
           const ack = await this.sendWithAck("PING").catch(function () { return null; });
-          if (ack === "PONG") S.showToast("Board replied PONG — link is live!", "ok");
-          else S.showToast("Port open, but no PONG yet. Check the HC-05 is paired and powered.", "info");
+          if (ack === "PONG") {
+            this.lastRtt = Date.now() - t0;
+            this.onPong();
+            S.showToast("Board replied PONG — link is live!", "ok");
+          } else {
+            S.showToast("Port open, but no PONG yet. Check the HC-05 is paired and powered.", "info");
+          }
         } catch (err) {
           this.connected = false;
           this.updateUi();
+          this.updateBadge();
           S.showToast("Could not open the serial port: " + err.message, "err");
+        }
+      },
+
+      /* First successful PONG: mark online and sync the clock right away. */
+      onPong() {
+        this.boardOnline = true;
+        this.offline = false;
+        this.missedPongs = 0;
+        this.lastReplyAt = Date.now();
+        this.updateBadge();
+        if (!this.clockSynced || Date.now() - this.lastClockAt >= CLOCK_EVERY_MS) {
+          this.sendClockSync();
         }
       },
 
@@ -200,6 +304,7 @@
         try {
           while (this.port && this.port.readable && this.connected) {
             const reader = this.port.readable.getReader();
+            this._reader = reader;
             try {
               while (true) {
                 const res = await reader.read();
@@ -213,6 +318,7 @@
                 }
               }
             } finally {
+              this._reader = null;
               try { reader.releaseLock(); } catch (e) { /* already released */ }
             }
             break; // stream ended once; move to disconnect handling
@@ -222,6 +328,7 @@
         }
         this.connected = false;
         this.updateUi();
+        this.updateBadge();
         if (this.wasConnected && !this.manuallyDisconnected) {
           S.showToast("Serial link lost — trying to reconnect automatically...", "info");
           this.scheduleReconnect();
@@ -230,6 +337,7 @@
 
       handleLine(line) {
         this.lastReply = line;
+        this.lastReplyAt = Date.now();
         this.ui.lastReply.textContent = line;
         if (this.pendingAck &&
             (line === "OK" || line === "PONG" || line.indexOf("ERR|") === 0)) {
@@ -262,25 +370,101 @@
         }
       },
 
+      /* ONE shared queue: every command (NOTICE, PING, TIME, SPEED,
+         CLEAR) waits its turn here, so writes never overlap. The
+         heartbeat tick also skips while another command is waiting. */
+      sendWithAck(line) {
+        if (!this.connected) return Promise.reject(new Error("Board is not connected"));
+        const self = this;
+        this._inFlight++;
+        const job = this._queueTail.then(function () { return self._sendWithAckNow(line); });
+        this._queueTail = job.catch(function () { /* keep the chain alive */ });
+        const done = function () { self._inFlight--; };
+        job.then(done, done);
+        return job;
+      },
+
       /* Send a command and wait for OK/PONG (3 s timeout, one retry). */
-      async sendWithAck(line) {
-        if (!this.connected) throw new Error("Board is not connected");
+      async _sendWithAckNow(line) {
         let ack = null;
         for (let attempt = 1; attempt <= 2; attempt++) {
           await this.sendRaw(line);
-          ack = await this.waitForAck(3000);
+          ack = await this.waitForAck(PONG_TIMEOUT_MS);
           if (ack === null) continue;          // timeout — retry once
-          if (ack.indexOf("ERR|") === 0) return ack; // board refused; don't retry
-          return ack;                           // OK or PONG
+          return ack;                           // OK, PONG or ERR|...
         }
         return ack;
+      },
+
+      /* Called every 5 s. Uses Date.now() timestamps so it stays
+         correct even when the browser throttles timers in a
+         background tab. */
+      tick() {
+        const now = Date.now();
+        if (!this.connected || this.offline) return;
+        if (this._inFlight > 0 || this.pendingAck) return; // a notice is waiting for its OK — skip
+        if (now - this.lastPingAt >= PING_EVERY_MS) {
+          this.lastPingAt = now;
+          const t0 = Date.now();
+          const self = this;
+          this.sendWithAck("PING")
+            .then(function (ack) {
+              if (ack === "PONG") { self.lastRtt = Date.now() - t0; self.onPong(); }
+              else self.registerMiss();
+            })
+            .catch(function () { self.registerMiss(); });
+        }
+        if (this.boardOnline && now - this.lastClockAt >= CLOCK_EVERY_MS) {
+          this.sendClockSync();
+        }
+      },
+
+      registerMiss() {
+        this.missedPongs++;
+        if (this.missedPongs >= 2) this.markOffline();
+        else this.updateBadge();
+      },
+
+      /* 2 consecutive missed heartbeats: badge goes red, a toast
+         shows, and the existing auto-reconnect logic takes over. */
+      markOffline() {
+        this.boardOnline = false;
+        this.offline = true;
+        this.missedPongs = 0;
+        this.clockSynced = false;
+        this.updateBadge();
+        S.showToast("The board stopped replying (2 missed heartbeats) — marked Offline. Reconnecting...", "err");
+        const r = this._reader;
+        if (r) { try { r.cancel(); } catch (e) { /* ignore */ } }
+      },
+
+      /* Send TIME|HH:MM from this laptop's clock (manual button uses the same path). */
+      async sendClockSync() {
+        const hhmm = new Date().toTimeString().slice(0, 5);
+        const self = this;
+        try {
+          const ack = await this.sendWithAck("TIME|" + hhmm);
+          if (ack && ack.indexOf("OK") === 0) {
+            self.lastClockAt = Date.now();
+            self.clockSynced = true;
+            if (self.ui.clockSync) self.ui.clockSync.textContent = "Clock synced " + hhmm;
+            lcdEmu.boardTime = hhmm;
+            if (lcdEmu.state === "idle") lcdEmu.renderIdle();
+          }
+        } catch (e) { /* the heartbeat will notice if the board is gone */ }
       },
 
       disconnect() {
         this.manuallyDisconnected = true;
         this.connected = false;
+        this.boardOnline = false;
+        this.offline = false;
+        this.missedPongs = 0;
+        this.clockSynced = false;
         this.stopReconnect();
         this.updateUi();
+        this.updateBadge();
+        if (this.ui.clockSync) this.ui.clockSync.textContent = "";
         const self = this;
         (async function () {
           try { if (self.port) await self.port.close(); } catch (e) { /* ignore */ }
@@ -299,8 +483,10 @@
             if (!self.port.opened) await self.port.open({ baudRate: 9600 });
             self.connected = true;
             self.attempts = 0;
+            self.boardOnline = false;
             self.stopReconnect();
             self.updateUi();
+            self.updateBadge();
             self.readLoop();
             S.showToast("Reconnected to the board.", "ok");
           } catch (e) { /* keep trying */ }
@@ -314,8 +500,12 @@
 
     /* =====================================================
        Part B — lcdEmu: on-screen 16x2 LCD emulation
-       (mirrors the Arduino timing logic)
+       (mirrors the Arduino timing logic, including the
+       category icons and the urgent backlight flash)
        ===================================================== */
+    const CAT_ICONS = { EXAM: "📄", EVENT: "📅", HOLIDAY: "☀" };
+    const CAT_BUZZ_MS = { URGENT: 1350, EXAM: 550, EVENT: 300, HOLIDAY: 400, GENERAL: 100 };
+
     const lcdEmu = {
       q: [],
       cur: -1,
@@ -325,16 +515,23 @@
       pos: 0,
       interval: 300,
       boardTime: null,
-      el1: null, el2: null, ledDot: null, buzzerDot: null,
+      el1: null, el2: null, frame: null, buzzerDot: null,
+      flashTimer: null, buzzerTimer: null,
 
       init() {
         this.el1 = S.$("#lcdLine1");
         this.el2 = S.$("#lcdLine2");
-        this.ledDot = S.$("#ledDot");
+        this.frame = S.$(".lcd-frame");
         this.buzzerDot = S.$("#buzzerDot");
         const self = this;
         setInterval(function () { self.tick(); }, 50);
         this.renderIdle();
+      },
+
+      /* Simple emoji stand-ins for the firmware's custom LCD icons. */
+      iconFor(n) {
+        if (n.priority === 2 || n.category === "URGENT") return "⚠";
+        return CAT_ICONS[n.category] || "💬";
       },
 
       pad16(s) {
@@ -343,7 +540,7 @@
       },
 
       renderIdle() {
-        this.el1.textContent = this.pad16("SandeshAI");
+        this.el1.textContent = this.pad16("💬 SandeshAI");
         this.el2.textContent = this.pad16(this.boardTime || "");
       },
 
@@ -352,6 +549,19 @@
         this.stateStart = performance.now();
         this.pos = 0;
         this.render();
+        const n = this.q[this.cur];
+        if (n && n.priority === 2) {
+          /* Mirror the firmware: flash the "backlight" for the first 8 s. */
+          if (this.frame) {
+            const f = this.frame;
+            f.classList.add("urgent-flash");
+            if (this.flashTimer) clearTimeout(this.flashTimer);
+            this.flashTimer = setTimeout(function () { f.classList.remove("urgent-flash"); }, 8000);
+          }
+          this.triggerBuzzer(CAT_BUZZ_MS.URGENT);
+        } else if (this.frame) {
+          this.frame.classList.remove("urgent-flash");
+        }
       },
 
       push(n) {
@@ -361,34 +571,36 @@
           // Urgent: interrupt whatever is showing right now
           this.cur = this.q.length - 1;
           this.beginNotice();
-          this.triggerBuzzer();
         } else if (this.state === "idle" || this.cur === -1) {
           this.cur = this.q.length - 1;
           this.beginNotice();
+        } else {
+          // queued behind the current notice — play its sound signature anyway
+          this.triggerBuzzer(CAT_BUZZ_MS[n.category] || CAT_BUZZ_MS.GENERAL);
         }
       },
 
-      triggerBuzzer() {
+      triggerBuzzer(ms) {
         const dot = this.buzzerDot;
         dot.classList.add("on");
-        setTimeout(function () { dot.classList.remove("on"); }, 900);
+        if (this.buzzerTimer) clearTimeout(this.buzzerTimer);
+        this.buzzerTimer = setTimeout(function () { dot.classList.remove("on"); }, ms || 100);
       },
 
       clear() {
         this.q = [];
         this.cur = -1;
         this.state = "idle";
-        this.ledDot.classList.remove("on");
+        this.buzzerDot.classList.remove("on");
+        if (this.frame) this.frame.classList.remove("urgent-flash");
+        if (this.flashTimer) { clearTimeout(this.flashTimer); this.flashTimer = null; }
         this.renderIdle();
       },
-
-      setLed(on) { this.ledDot.classList.toggle("on", on); },
 
       tick() {
         const now = performance.now();
         if (this.q.length === 0) {
           if (this.state !== "idle") { this.state = "idle"; this.renderIdle(); }
-          this.setLed(false);
           return;
         }
         if (this.cur < 0 || this.cur >= this.q.length) this.cur = 0;
@@ -406,13 +618,13 @@
           }
         }
         if (this.state !== "idle") this.render();
-        this.setLed(n.priority === 2 && this.state !== "idle");
       },
 
       render() {
         const n = this.q[this.cur];
         if (!n) return;
-        let head = (n.category || "GENERAL") + (n.priority === 2 ? " !!" : "");
+        const label = n.priority === 2 ? "URGENT" : (n.category || "GENERAL");
+        const head = this.iconFor(n) + " " + label.slice(0, 8);
         this.el1.textContent = this.pad16(head);
         let line2 = "";
         for (let i = 0; i < 16; i++) {
@@ -460,6 +672,29 @@
 
     function priorityLabel(p) {
       return p === 2 ? "Urgent" : p === 1 ? "Important" : "Normal";
+    }
+
+    /* Toast with an action button (used by the QUEUE FULL recovery). */
+    function showActionToast(message, buttonLabel, callback) {
+      let holder = S.$("#toastHolder");
+      if (!holder) {
+        holder = document.createElement("div");
+        holder.id = "toastHolder";
+        document.body.appendChild(holder);
+      }
+      const t = document.createElement("div");
+      t.className = "toast toast-warn";
+      const span = document.createElement("span");
+      span.textContent = message;
+      const btn = document.createElement("button");
+      btn.className = "btn btn-sm toast-btn";
+      btn.textContent = buttonLabel;
+      btn.addEventListener("click", function () { t.remove(); callback(); });
+      t.appendChild(span);
+      t.appendChild(btn);
+      holder.appendChild(t);
+      setTimeout(function () { if (t.parentNode) t.classList.add("toast-out"); }, 9000);
+      setTimeout(function () { if (t.parentNode) t.remove(); }, 9800);
     }
 
     function renderQueue() {
@@ -522,23 +757,31 @@
       }
     });
 
-    /* Approve, then send to the board; mark Displayed or Failed. */
+    /* Human-readable failure reason stored with every Failed notice. */
+    function failReasonText(result) {
+      if (!result) return "No reply (timeout)";
+      if (result.error === null || result.error === undefined) return "Not connected";
+      const e = String(result.error);
+      if (e.indexOf("QUEUE FULL") !== -1) return "Board memory full";
+      if (!e || e.indexOf("no acknowledgement") !== -1) return "No reply (timeout)";
+      if (e.indexOf("ERR|") === 0) return e.slice(4);   // text of any other ERR reply
+      return e;
+    }
+
+    /* Approve, then send to the board; mark Displayed or Failed (with reason). */
     async function approveNotice(id) {
       const n = notices.find(function (x) { return x.id === id; });
       if (!n || n.status !== "Pending") return;
       await store.updateNotice(id, { status: "Approved" });
       const result = await sendNoticeToBoard(n);
-      if (result.sent) {
-        await store.updateNotice(id, { status: "Displayed" });
+      if (!result.sent && (result.error === null || result.error === undefined)) {
+        // Not connected: record the reason so the History shows it and a
+        // Retry button appears — but still preview it so demos work.
+        await store.updateNotice(id, { status: "Failed", failReason: "Not connected" });
         lcdEmu.push({ category: n.category, priority: n.priority, text: S.cleanBoardText(n.english, 100) });
-        S.showToast("Displayed on the board.", "ok");
-      } else if (result.error) {
-        await store.updateNotice(id, { status: "Failed" });
-        S.showToast("Board refused the notice: " + result.error, "err");
+        S.showToast("Board not connected — marked Failed (Not connected). Press Retry once connected.", "info");
       } else {
-        // Not connected — still show it on the on-screen preview so demos work.
-        lcdEmu.push({ category: n.category, priority: n.priority, text: S.cleanBoardText(n.english, 100) });
-        S.showToast("Board not connected — approved, showing on the preview only.", "info");
+        await finishSend(id, n, result);
       }
     }
 
@@ -555,6 +798,44 @@
       }
     }
 
+    /* Record the send outcome; on QUEUE FULL offer a one-click recovery. */
+    async function finishSend(id, n, result) {
+      if (result.sent) {
+        await store.updateNotice(id, { status: "Displayed", failReason: "" });
+        lcdEmu.push({ category: n.category, priority: n.priority, text: S.cleanBoardText(n.english, 100) });
+        S.showToast("Displayed on the board.", "ok");
+        return;
+      }
+      const reason = failReasonText(result);
+      await store.updateNotice(id, { status: "Failed", failReason: reason });
+      const errRaw = result.error === null || result.error === undefined ? "" : String(result.error);
+      if (errRaw.indexOf("QUEUE FULL") !== -1) {
+        S.showToast("The board's memory is full (5 notices).", "err");
+        showActionToast("Board memory full.", "Clear Board and retry", async function () {
+          try { await BoardLink.sendWithAck("CLEAR"); } catch (e) { /* ignore */ }
+          lcdEmu.clear();
+          S.showToast("Board cleared — re-sending the notice...", "info");
+          const again = await sendNoticeToBoard(n);
+          await finishSend(id, n, again);
+        });
+      } else {
+        S.showToast("Could not display the notice: " + reason, "err");
+      }
+    }
+
+    /* Re-send a Failed notice through the normal send queue. */
+    async function retryNotice(id) {
+      const n = notices.find(function (x) { return x.id === id; });
+      if (!n) return;
+      if (!BoardLink.connected) {
+        S.showToast("Board is not connected — connect first, then Retry.", "err");
+        return;
+      }
+      S.showToast("Retrying “" + (n.english || "").slice(0, 30) + "”...", "info");
+      const result = await sendNoticeToBoard(n);
+      await finishSend(id, n, result);
+    }
+
     /* ---------- History ---------- */
     function renderHistory() {
       const filter = S.$("#historyFilter").value;
@@ -563,6 +844,12 @@
         .filter(function (n) { return filter === "All" || n.status === filter; })
         .sort(function (a, b) { return b.createdAt - a.createdAt; });
       body.innerHTML = rows.map(function (n) {
+        let statusCell = '<span class="pill pill-' + n.status + '">' + n.status + "</span>";
+        if (n.status === "Failed") {
+          statusCell +=
+            '<div class="fail-reason">' + S.escapeHtml(n.failReason || "Unknown reason") + "</div>" +
+            '<button class="btn btn-sm retry-btn" data-act="retry" data-id="' + n.id + '">Retry</button>';
+        }
         return "<tr>" +
           "<td>" + S.escapeHtml(S.fmtTime(n.createdAt)) + "</td>" +
           "<td>" + S.escapeHtml(n.original) + "</td>" +
@@ -570,11 +857,18 @@
           "<td>" + S.escapeHtml(n.english) + "</td>" +
           "<td>" + S.escapeHtml(n.category) + "</td>" +
           '<td class="pri-' + n.priority + '">' + priorityLabel(n.priority) + "</td>" +
-          '<td><span class="pill pill-' + n.status + '">' + n.status + "</span></td>" +
+          "<td>" + statusCell + "</td>" +
         "</tr>";
       }).join("");
     }
     S.$("#historyFilter").addEventListener("change", renderHistory);
+
+    /* Retry buttons live inside the re-rendered table, so delegate. */
+    S.$("#historyBody").addEventListener("click", function (ev) {
+      const btn = ev.target.closest("button");
+      if (!btn || btn.getAttribute("data-act") !== "retry") return;
+      retryNotice(btn.getAttribute("data-id"));
+    });
 
     S.$("#csvBtn").addEventListener("click", function () {
       const rows = notices.slice().sort(function (a, b) { return a.createdAt - b.createdAt; })
@@ -582,11 +876,11 @@
           return [
             new Date(n.createdAt).toISOString(),
             n.original, S.langName(n.language), n.english,
-            n.category, priorityLabel(n.priority), n.status
+            n.category, priorityLabel(n.priority), n.status, n.failReason || ""
           ];
         });
       S.downloadCsv("sandeshai-history.csv",
-        ["Time", "Original", "Language", "English", "Category", "Priority", "Status"], rows);
+        ["Time", "Original", "Language", "English", "Category", "Priority", "Status", "Reason"], rows);
     });
 
     /* ---------- Stats ---------- */
@@ -650,6 +944,11 @@
       if (BoardLink.connected) {
         try {
           const ack = await BoardLink.sendWithAck("TIME|" + hhmm);
+          if (ack && ack.indexOf("OK") === 0) {
+            BoardLink.lastClockAt = Date.now();
+            BoardLink.clockSynced = true;
+            if (BoardLink.ui.clockSync) BoardLink.ui.clockSync.textContent = "Clock synced " + hhmm;
+          }
           S.showToast(ack && ack.indexOf("OK") === 0 ? "Time " + hhmm + " sent to the board." : "Board reply: " + ack, "info");
         } catch (err) { S.showToast(err.message, "err"); }
       } else {
@@ -685,15 +984,155 @@
       }
     });
 
+    /* =====================================================
+       Part D — "Scan to post" QR code
+       ===================================================== */
+    const QR_CARD = {
+      publicUrl: localStorage.getItem("sandeshai.publicUrl") || "",
+      ui: {},
+
+      init() {
+        const self = this;
+        this.ui = {
+          box: S.$("#qrBox"), urlText: S.$("#qrUrlText"),
+          warn: S.$("#qrPrivateWarn"), input: S.$("#publicUrlInput"),
+          status: S.$("#qrStatus"), copyBtn: S.$("#copyLinkBtn"),
+          bigBtn: S.$("#bigQrBtn"), overlay: S.$("#qrOverlay"), bigBox: S.$("#qrBigBox")
+        };
+        this.ui.input.value = this.publicUrl;
+        this.ui.input.addEventListener("input", function () {
+          self.publicUrl = self.ui.input.value.trim();
+          localStorage.setItem("sandeshai.publicUrl", self.publicUrl);
+          self.render();
+        });
+        this.ui.copyBtn.addEventListener("click", function () { self.copy(); });
+        this.ui.bigBtn.addEventListener("click", function () { self.openBig(); });
+        this.ui.overlay.addEventListener("click", function () { self.closeBig(); });
+        document.addEventListener("keydown", function (ev) {
+          if (ev.key === "Escape") self.closeBig();
+        });
+        this.render();
+      },
+
+      /* localhost, file://, or a private-network address is unreachable for phones. */
+      isPrivateHere() {
+        if (location.protocol === "file:") return true;
+        const h = location.hostname;
+        if (!h || h === "localhost" || h === "127.0.0.1" || h === "[::1]") return true;
+        if (h.indexOf(".") === -1) return true;            // e.g. http://sandeshai
+        if (/\.local$/i.test(h)) return true;
+        if (/^10\./.test(h)) return true;
+        if (/^192\.168\./.test(h)) return true;
+        if (/^172\.(1[6-9]|2[0-9]|3[01])\./.test(h)) return true;
+        return false;
+      },
+
+      targetUrl() {
+        let base = (this.publicUrl || "").trim().replace(/\/+$/, "");
+        if (!/^https?:\/\//i.test(base)) {
+          base = (location.protocol === "file:" ? "" : location.origin).replace(/\/+$/, "");
+        }
+        return base + "/post.html";
+      },
+
+      /* A QR that phones can actually follow. */
+      isUsable() {
+        if (!/^https?:\/\/.+/i.test(this.targetUrl())) return false;
+        if (/^https?:\/\//i.test((this.publicUrl || "").trim())) return true;
+        return !this.isPrivateHere();
+      },
+
+      render() {
+        const url = this.targetUrl();
+        this.ui.urlText.textContent = url;
+        this.ui.warn.classList.toggle("hidden", this.isUsable());
+
+        this.ui.box.innerHTML = "";
+        if (typeof QRCode === "undefined") {
+          /* Library did not load — degrade to plain text, never break the page. */
+          this.ui.box.innerHTML = '<div class="qr-fallback">' + S.escapeHtml(url) + "</div>";
+          this.ui.status.textContent = "The QR library could not load — share the link above as plain text instead.";
+          return;
+        }
+        try {
+          new QRCode(this.ui.box, {
+            text: url, width: 176, height: 176,
+            colorDark: "#2b3555", colorLight: "#ffffff",
+            correctLevel: QRCode.CorrectLevel.M
+          });
+        } catch (e) {
+          this.ui.box.innerHTML = '<div class="qr-fallback">' + S.escapeHtml(url) + "</div>";
+        }
+      },
+
+      /* Called once store.init() knows the active mode. */
+      setStatus(mode) {
+        if (mode === "firebase") {
+          this.ui.status.textContent = "Cross-device posting: ON (Firebase connected)";
+          this.ui.status.classList.add("qr-ok");
+          this.ui.status.classList.remove("qr-amber");
+        } else {
+          this.ui.status.textContent = "Local mode: phones can open the page, but their notices will NOT reach this admin screen. Set up Firebase to enable cross-device posting.";
+          this.ui.status.classList.add("qr-amber");
+          this.ui.status.classList.remove("qr-ok");
+        }
+      },
+
+      copy() {
+        const url = this.targetUrl();
+        const self = this;
+        function ok() { S.showToast("Link copied: " + url, "ok"); }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(url).then(ok, function () { self.copyFallback(url, ok); });
+        } else {
+          self.copyFallback(url, ok);
+        }
+      },
+
+      copyFallback(url, ok) {
+        const ta = document.createElement("textarea");
+        ta.value = url;
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand("copy"); ok(); }
+        catch (e) { S.showToast("Could not copy — please select the link text manually.", "err"); }
+        ta.remove();
+      },
+
+      openBig() {
+        this.ui.overlay.classList.remove("hidden");
+        this.ui.bigBox.innerHTML = "";
+        if (typeof QRCode !== "undefined") {
+          try {
+            new QRCode(this.ui.bigBox, {
+              text: this.targetUrl(), width: 420, height: 420,
+              colorDark: "#2b3555", colorLight: "#ffffff",
+              correctLevel: QRCode.CorrectLevel.M
+            });
+          } catch (e) { /* leave the overlay with just the message */ }
+        }
+      },
+
+      closeBig() { this.ui.overlay.classList.add("hidden"); }
+    };
+
     /* ---------- Init ---------- */
     BoardLink.initUi();
     lcdEmu.init();
+    QR_CARD.init();
+
+    /* Heartbeat tick (5 s) + badge refresher (1 s). Both rely on
+       timestamps, so background-tab timer throttling cannot break them. */
+    setInterval(function () { BoardLink.tick(); }, 5000);
+    setInterval(function () { BoardLink.refreshBadgeText(); }, 1000);
+
     if (!BoardLink.supported()) {
       S.$("#serialWarning").classList.remove("hidden");
       S.$("#connectBtn").disabled = true;
     }
     store.init().then(function (mode) {
       store.subscribe(onNotices);
+      QR_CARD.setStatus(mode);
       console.info("SandeshAI admin running in " + mode + " mode.");
     });
   })();
