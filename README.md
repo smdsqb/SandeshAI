@@ -44,9 +44,9 @@ SandeshAI is a digital notice board for schools and colleges. Anyone posts a not
 
 **Hardware:**
 - Arduino Uno
-- 16x2 LCD with a 16-pin parallel interface (HD44780, **no I2C backpack** for the standard build)
+- 16x2 LCD **with an I2C backpack** (the small soldered-on module with 4 pins: GND, VCC, SDA, SCL — most kits ship this version; the firmware auto-detects address 0x27 or 0x3F)
 - HC-05 or HC-06 Bluetooth module (classic Bluetooth; **BLE modules like HM-10 are NOT supported**)
-- 10k potentiometer (LCD contrast), two 220 ohm resistors, one 1k resistor, one 2k resistor
+- Two 220 ohm resistors, one 1k resistor, one 2k resistor
 - Active buzzer, one LED (any colour), breadboard and jumper wires
 - USB cable for the Uno (power + programming)
 
@@ -70,7 +70,10 @@ sandeshai/
 │   ├── process.js        Serverless function: Groq translate + shorten + moderate
 │   └── transcribe.js     Serverless function: Groq speech-to-text
 ├── firmware/
-│   └── SandeshAI.ino     Arduino Uno firmware
+│   └── SandeshAI.ino     Arduino Uno firmware (I2C LCD)
+├── docs/
+│   └── FIREBASE_SETUP.md Step-by-step Firebase / Firestore setup
+├── vercel.json           Vercel settings (function limits, security headers)
 ├── package.json          Project metadata for Vercel
 └── README.md             This file
 ```
@@ -104,6 +107,8 @@ Make sure the folder layout on GitHub matches the structure shown above: the two
 ---
 
 ## 5. Deploying to Vercel
+
+`vercel.json` is already included — it raises the timeout of the two API functions (so longer voice clips still finish) and adds standard security headers. You do not need to configure anything for it.
 
 1. Go to **vercel.com** and click **Sign Up / Log In → Continue with GitHub**.
 2. Click **Add New → Project**. Find the `sandeshai` repository in the list and click **Import**. (First time only: click **Install** on the GitHub permission popup.)
@@ -150,6 +155,7 @@ By default the site runs in **Local mode**: `post.html` and `admin.html` talk to
    ⚠️ **Warning:** test-mode rules are open to everyone. They are acceptable only for a short classroom demo. Change `if true` to a proper authenticated rule as soon as the demo is over, or delete the database.
 
 6. In Firebase mode the pages share the same small storage interface (in `app.js`), so nothing else changes: the collection is `notices`, and each document has the fields `id, original, language, english, category, priority, flagged, status, createdAt`.
+7. **Full step-by-step instructions — with the exact values to paste, ready-made security rules and a Firebase troubleshooting table — live in [docs/FIREBASE_SETUP.md](docs/FIREBASE_SETUP.md)**. Follow that document if anything above is unclear.
 
 If `firebase-config.js` still contains `PASTE_` values, the site silently stays in Local mode — you cannot break anything by leaving the file untouched.
 
@@ -157,56 +163,32 @@ If `firebase-config.js` still contains `PASTE_` values, the site silently stays 
 
 ## 7. Building the hardware (wiring guide)
 
-### 7.1 LCD (16x2, parallel HD44780)
+### 7.1 LCD (16x2 with I2C backpack)
 
-The firmware uses `LiquidCrystal(12, 11, 5, 4, 3, 2)` — wire exactly like this:
-
-```
-                       ┌──────────────────┐
-   10k pot             │    ARDUINO UNO   │
-  ┌───┴───┐            │                  │        HC-05 / HC-06
-  │ 5V GND│            │              D8 ─┼─────────  TXD  (module → Arduino)
-  └──┤    │            │              D9 ─┼──[1k]──┬─  RXD  (Arduino → module)
-     │V0  │            │              D6 ─┼─ Buzzer+ ┘  (2k from RXD to GND)
-  LCD ┘    │            │              D7 ─┼─[220]─ LED anode (LED cathode → GND)
-```
-
-Text diagram of the LCD side:
+The display connects with only four wires through the I2C backpack. Before uploading the firmware, install the **LiquidCrystal I2C** library by Frank de Brabander: Arduino IDE → **Tools → Manage Libraries → search "LiquidCrystal I2C" → Install**.
 
 ```
- Arduino                          16x2 LCD
- D12  ──────────────────────────  pin 4  (RS)
- D11  ──────────────────────────  pin 6  (E)
- D5   ──────────────────────────  pin 11 (D4)
- D4   ──────────────────────────  pin 12 (D5)
- D3   ──────────────────────────  pin 13 (D6)
- D2   ──────────────────────────  pin 14 (D7)
- GND  ──────────────────────────  pin 1 (VSS), pin 5 (RW), pin 16 (K)
- 5V   ──[220Ω]──────────────────  pin 15 (A, backlight +)
- 5V   ──────────────────────────  pin 2 (VDD)
- pot wiper ─────────────────────  pin 3  (V0, contrast)
+                        ┌──────────────┐
+                        │    ARDUINO UNO   │
+  16x2 LCD + I2C        │              A4 ─┼─────────  SDA  (I2C data)
+  ┌──────────────┐      │              A5 ─┼─────────  SCL  (I2C clock)
+  │ GND ─────────┼──────┼─ GND         D8 ─┼─────────  HC-05/06 TXD (module → Arduino)
+  │ VCC ─────────┼──────┼─ 5V          D9 ─┼──[1k]──┬─  HC-05/06 RXD (Arduino → module)
+  │ SDA ─────────┼── A4 │              D6 ─┼─ Buzzer+ ┘  (2k from RXD to GND)
+  │ SCL ─────────┼── A5 │              D7 ─┼─[220]─ LED anode (LED cathode → GND)
+  └──────────────┘      └──────────────────┘
 ```
 
-| LCD pin | Name | Connect to |
-|---|---|---|
-| 1 | VSS (GND) | GND rail |
-| 2 | VDD (+5V) | 5V rail |
-| 3 | V0 (contrast) | Middle pin (wiper) of the 10k potentiometer |
-| 4 | RS | Arduino D12 |
-| 5 | RW | GND (always read/write = write) |
-| 6 | E | Arduino D11 |
-| 7 | D0 | **Not connected** |
-| 8 | D1 | **Not connected** |
-| 9 | D2 | **Not connected** |
-| 10 | D3 | **Not connected** |
-| 11 | D4 | Arduino D5 |
-| 12 | D5 | Arduino D4 |
-| 13 | D6 | Arduino D3 |
-| 14 | D7 | Arduino D2 |
-| 15 | A (backlight +) | 5V **through a 220 ohm resistor** |
-| 16 | K (backlight −) | GND |
+| Backpack pin | Connect to |
+|---|---|
+| GND | GND rail |
+| VCC | 5V rail |
+| SDA | Arduino A4 |
+| SCL | Arduino A5 |
 
-The 10k contrast potentiometer: outer pins to 5V and GND, middle pin (wiper) to LCD pin 3. Turn it slowly until text appears.
+At startup the firmware scans the I2C bus and shows the detected address on the self-test screen, e.g. `SandeshAI / LCD I2C 0x27 testing` — it tries `0x27` first (most common) and falls back to `0x3F`. If you see that line, the display wiring is correct.
+
+**Contrast:** the backpack has a small blue potentiometer on the board itself, usually right next to the pin header. No external contrast pot is needed — if characters look faint or appear as black boxes, turn that small potentiometer gently with a screwdriver.
 
 ### 7.2 Bluetooth module (HC-05 or HC-06)
 
@@ -243,19 +225,19 @@ The 10k contrast potentiometer: outer pins to 5V and GND, middle pin (wiper) to 
 
 ### 7.4 Breadboard power rail tip
 
-Use the two long rails on the side of the breadboard as your power bus: red rail = 5V from the Arduino, blue rail = GND. Wire the Arduino **5V** and **GND** pins to these rails first, then feed the LCD (pins 1, 2, 16), the pot, the HC-05 and the buzzer/LED from the rails. This keeps the jumper count low and makes wrong connections easy to spot.
+Use the two long rails on the side of the breadboard as your power bus: red rail = 5V from the Arduino, blue rail = GND. Wire the Arduino **5V** and **GND** pins to these rails first, then feed the LCD backpack (VCC, GND), the HC-05 and the buzzer/LED from the rails. This keeps the jumper count low and makes wrong connections easy to spot.
 
 ### 7.5 Pre-power checklist (do this BEFORE plugging in USB)
 
-1. ✅ 5V and GND are not shorted: 5V goes only to VDD (pin 2), pot end, HC-05 VCC, resistor to backlight A. GND collects VSS (pin 1), RW (pin 5), K (pin 16), pot end, HC-05 GND, buzzer −, LED cathode.
+1. ✅ 5V and GND are not shorted: 5V goes only to the backpack VCC, HC-05 VCC and the buzzer/LED side. GND collects backpack GND, HC-05 GND, buzzer − and LED cathode.
 2. ✅ The 1k/2k voltage divider is in place on D9 → HC-05 RXD (a direct 5V line can damage the module).
-3. ✅ The 220 ohm resistors are on the backlight (pin 15) and the LED.
-4. ✅ LCD pin 5 (RW) goes to GND, not to 5V.
-5. ✅ D0–D3 (LCD pins 7–10) are left unconnected.
-6. ✅ The potentiometer is set to roughly the middle before first power-up.
+3. ✅ The 220 ohm resistor is on the LED (D7).
+4. ✅ SDA goes to A4 and SCL to A5 — these pins are fixed on the Uno; swapping them leaves the display blank.
+5. ✅ The *LiquidCrystal I2C* library (Frank de Brabander) is installed in the Arduino IDE.
+6. ✅ The backpack's on-board contrast potentiometer is set to roughly the middle before first power-up.
 7. ✅ HC-05/HC-06 (classic Bluetooth) is used — an HM-10 or other **BLE module will NOT work** with this firmware and this version of the website.
 
-> **I2C backpack alternative:** if your LCD came with an I2C backpack soldered on, use SDA → A4 and SCL → A5 instead of the six parallel pins, install the *LiquidCrystal I2C* library, and switch the constructor in `SandeshAI.ino` as described in the comment block at the top of the file (address `0x27` or `0x3F`). Everything else (protocol, scrolling, EEPROM) stays identical.
+> **Parallel-pin LCD?** If your 16x2 module has no I2C backpack (16 bare pins), solder a PCF8574 I2C backpack module onto it (an inexpensive add-on) — that is what this build assumes. Driving the bare LCD in parallel mode needs a different constructor and six data wires, which this firmware does not use.
 
 ---
 
@@ -265,9 +247,9 @@ Use the two long rails on the side of the breadboard as your power bus: red rail
 2. Plug the Uno into the laptop with USB. In the IDE choose **Tools → Board → Arduino Uno** and **Tools → Port →** the port that appeared (Windows: `COM x`; macOS: `/dev/cu.usbserial...` or similar).
 3. **Disconnect the HC-05 TXD wire from D8 before uploading** if uploads fail — the two chips can share the pin.
 4. **File → Open** → select `firmware/SandeshAI.ino`. If the IDE asks to move it into a sketch folder, click **OK**.
-5. All libraries used (`LiquidCrystal`, `SoftwareSerial`, `EEPROM`) ship with the IDE — nothing to install.
+5. `SoftwareSerial` and `EEPROM` ship with the IDE. The LCD needs the **LiquidCrystal I2C** library by Frank de Brabander — install it via Tools → Manage Libraries if you have not already (step 7.1).
 6. Click the **→ Upload** button and wait for *"Done uploading"*.
-7. The LCD shows `SandeshAI / Self test...`, then `SandeshAI Ready / Waiting for msg`. Reconnect the HC-05 TXD wire to D8.
+7. The LCD shows `SandeshAI / LCD I2C 0x27 testing` (or `0x3F`), then `SandeshAI Ready / Waiting for msg`. Reconnect the HC-05 TXD wire to D8.
 
 > If you have no hardware yet, everything on the website still works — the Admin Panel includes an on-screen LCD emulation for exactly this case.
 
@@ -316,7 +298,7 @@ Use the two long rails on the side of the breadboard as your power bus: red rail
 
 Perfect for a workshop or classroom. Keep the admin laptop next to the board.
 
-1. **Idle board (30 s).** Power the Uno. The LCD shows `SandeshAI / Self test...`, then `SandeshAI / Waiting for msg` (or the time if set). Open the deployed site: landing page first, then the Admin Panel in the same browser. Mention Local mode: both tabs on one laptop.
+1. **Idle board (30 s).** Power the Uno. The LCD shows `SandeshAI / LCD I2C 0x27 testing`, then `SandeshAI / Waiting for msg` (or the time if set). Open the deployed site: landing page first, then the Admin Panel in the same browser. Mention Local mode: both tabs on one laptop.
 2. **A Telugu voice notice (90 s).** Open `post.html` in the second tab. Choose **Telugu**, tap the mic, and speak, e.g. *"రేపు ఉదయం 10 గంటలకు ల్యాబ్ లో ఫిజిక్స్ టెస్ట్ ఉంది"* (physics test in the lab tomorrow at 10 AM). Press **Process with AI** — the crowd sees the Telugu speech become an English one-liner with category EXAM. Press **Submit for Approval**.
 3. **A Hindi urgent notice that interrupts (90 s).** In the post tab, choose **Hindi**, and type/speak, e.g. *"आपातकाल: सभी छात्र तुरंत मैदान में जाएं"* (emergency: all students go to the ground immediately). Submit. On the Admin Panel, approve it — the buzzer beeps, the LED blinks, and line 1 shows `URGENT !!` while the message interrupts the current scroll. Point out priority 2 always needs manual approval.
 4. **Moderation (60 s).** Post something inappropriate (e.g. an insult). Press **Process with AI** — the flag banner appears and **Submit** is blocked. Show the rejection reason.
@@ -329,10 +311,11 @@ Perfect for a workshop or classroom. Keep the admin laptop next to the board.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| LCD is blank | Contrast wrong | Turn the 10k pot slowly until characters appear |
-| LCD shows boxes/garbled characters | Wrong data pins or baud mismatch | Check D12/D11/D5/D4/D3/D2 wiring; HC-05 must be at 9600 (AT+BAUD4) |
-| Only line 1 shows blocks | LCD initialized wrong | Power cycle; confirm RW (pin 5) is on GND |
-| Backlight off | Missing resistor/path | Check 220 ohm on pin 15 and pin 16 to GND |
+| LCD is blank | Contrast wrong | Turn the small potentiometer on the I2C backpack gently until characters appear |
+| LCD shows the self-test line but nothing else | Display works; waiting for Bluetooth | Proceed to the Bluetooth pairing steps (sections 9–10) |
+| LCD never shows anything | Wrong I2C address or SDA/SCL swapped | Confirm SDA → A4, SCL → A5; the firmware tries 0x27 then 0x3F automatically |
+| LCD shows boxes/garbled characters | Baud mismatch or power issue | HC-05 must be at 9600 (AT+BAUD4); check the 5V rail |
+| Backlight off | Power path | Check backpack VCC/GND; the backlight is driven by the backpack itself |
 | Admin Panel says "Web Serial not supported" | Firefox/Safari/mobile | Use Chrome or Edge on a desktop/laptop |
 | No ports in the picker | Module not paired | Pair HC-05 in system Bluetooth settings first (PIN 1234/0000) |
 | Connect opens but no PONG | Wrong COM port or TXD/RXD swapped | Pick the **outgoing** COM port; check TXD→D8, D9→divider→RXD |
@@ -356,7 +339,7 @@ Plain text lines ending in `\n`, 9600 baud, website → Arduino:
 | `CLEAR` | Remove all stored notices |
 | `PING` | Connectivity check |
 
-The board replies with exactly one line: `OK`, `ERR|<reason>`, or `PONG`. The website strips `|` characters from notice text before sending; the firmware also rejects or sanitizes malformed lines.
+The board replies with exactly one line: `OK`, `ERR\|<reason>`, or `PONG`. The website strips `\|` characters from notice text before sending; the firmware also rejects or sanitizes malformed lines.
 
 ---
 
@@ -365,8 +348,8 @@ The board replies with exactly one line: `OK`, `ERR|<reason>`, or `PONG`. The we
 - The Admin Panel's serial connection needs **Chrome/Edge on a desktop OS**; phones cannot send to the board.
 - Local mode syncs only tabs **on the same device**; cross-device posting needs Firebase mode.
 - The LCD is text-only: plain ASCII, one sentence, max 100 characters — the AI enforces this, and characters outside ASCII are removed.
-- The board stores at most **5 notices × 100 characters**; new normal notices are refused with `ERR|QUEUE FULL`, urgent notices replace the oldest one.
-- The idle-screen "clock" is set manually via **TIME|HH:MM** — the Uno has no RTC, so the time does not tick and resets to unset after a power cycle (notices themselves survive in EEPROM).
+- The board stores at most **5 notices × 100 characters**; new normal notices are refused with `ERR\|QUEUE FULL`, urgent notices replace the oldest one.
+- The idle-screen "clock" is set manually via **TIME\|HH:MM** — the Uno has no RTC, so the time does not tick and resets to unset after a power cycle (notices themselves survive in EEPROM).
 - Hardware scroll speed is fixed per boot (150–800 ms) and stored in EEPROM; the website's slider changes it live.
 - BLE modules (HM-10 and friends) are **not supported** in this version; use HC-05/HC-06.
 - Free-tier rate limits on Groq/Vercel can occasionally return "service busy" errors — retry after a few seconds.
