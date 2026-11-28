@@ -1,8 +1,17 @@
 /* ============================================================
-   SandeshAI — Arduino Uno firmware
+   SandeshAI — Arduino Uno firmware (I2C LCD edition)
    ------------------------------------------------------------
    Receives notices over Bluetooth (HC-05 / HC-06 on
-   SoftwareSerial) and scrolls them on a 16x2 HD44780 LCD.
+   SoftwareSerial) and scrolls them on a 16x2 LCD driven
+   through an I2C backpack (PCF8574).
+
+   Wiring (4 wires total for the display):
+     LCD backpack VCC -> Arduino 5V
+     LCD backpack GND -> Arduino GND
+     LCD backpack SDA -> Arduino A4
+     LCD backpack SCL -> Arduino A5
+   The backpack has a small contrast potentiometer on board —
+   turn it gently until the characters are crisp.
 
    Serial protocol (plain text lines ending in "\n", 9600 baud):
      NOTICE|<priority 0-2>|<CATEGORY>|<text up to 100 chars>
@@ -16,37 +25,34 @@
    - The main loop never uses delay(): everything is driven by
      millis(), so Bluetooth messages keep arriving while the
      display scrolls.
+   - The I2C address is auto-detected at startup: 0x27 first
+     (most common), then 0x3F. The detected address is printed
+     on the self-test screen, so a wiring problem is obvious.
    - The queue (5 notices x 100 chars) is mirrored into EEPROM
      after every change, so notices survive a power cycle.
    - Fixed strings use the F() macro to keep RAM usage safe on
      the Uno's 2 KB of RAM.
    ============================================================ */
 
-#include <LiquidCrystal.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
 #include <SoftwareSerial.h>
 #include <EEPROM.h>
 
-/* ------------------------------------------------------------
-   I2C BACKPACK ALTERNATIVE
-   If your LCD has an I2C backpack instead of the parallel pins,
-   keep the wiring to A4 (SDA) / A5 (SCL) and replace the display
-   setup with the three lines below (install the
-   "LiquidCrystal I2C" library by Frank de Brabander):
-
-     #include <Wire.h>
-     #include <LiquidCrystal_I2C.h>
-     LiquidCrystal_I2C lcd(0x27, 16, 2);   // try 0x3F if 0x27 is blank
-
-   Then, in setup(), call:  lcd.init();  lcd.backlight();
-   instead of lcd.begin(16, 2). Everything else stays the same.
-   ------------------------------------------------------------ */
+/* Arduino IDE: install "LiquidCrystal I2C" by Frank de Brabander
+   (Library Manager: search for "LiquidCrystal I2C").
+   If you use a different I2C LCD library, only the four display
+   calls in this file change (init / backlight / clear / print). */
 
 /* ---------- Pins and display ---------- */
-LiquidCrystal lcd(12, 11, 5, 4, 3, 2);  // RS, E, D4, D5, D6, D7
 SoftwareSerial bt(8, 9);                // RX = D8 (to HC-05 TXD), TX = D9 (to HC-05 RXD via divider)
 
 const uint8_t BUZZER_PIN = 6;           // active buzzer +
 const uint8_t LED_PIN    = 7;           // urgent-indicator LED (via 220 ohm)
+
+/* I2C LCD: created after address detection in setup(). */
+LiquidCrystal_I2C* lcd = 0;
+uint8_t lcdAddr = 0x27;
 
 /* ---------- Queue configuration ---------- */
 const uint8_t MAX_NOTICES = 5;
@@ -109,26 +115,58 @@ void setup() {
   digitalWrite(BUZZER_PIN, LOW);
   digitalWrite(LED_PIN, LOW);
 
-  lcd.begin(16, 2);
-
-  /* Startup self-test message */
-  lcd.print(F("SandeshAI"));
-  lcd.setCursor(0, 1);
-  lcd.print(F("Self test..."));
   bt.begin(9600);                       // HC-05 / HC-06 default baud rate
+
+  /* Detect the I2C LCD address, then initialise the display. */
+  Wire.begin();
+  if (i2cDevicePresent(0x27)) {
+    lcdAddr = 0x27;
+  } else if (i2cDevicePresent(0x3F)) {
+    lcdAddr = 0x3F;
+  } else {
+    lcdAddr = 0;                        // nothing found on the bus
+  }
+
+  if (lcdAddr != 0) {
+    lcd = new LiquidCrystal_I2C(lcdAddr, 16, 2);
+    lcd->init();
+    lcd->backlight();
+    lcd->clear();
+  }
+
+  /* Startup self-test message. The detected I2C address is shown
+     so that a wrong wire is immediately visible. */
+  if (lcdAddr != 0) {
+    lcd->setCursor(0, 0);
+    lcd->print(F("SandeshAI"));
+    lcd->setCursor(0, 1);
+    lcd->print(F("LCD I2C 0x"));
+    if (lcdAddr < 0x10) lcd->print('0');
+    lcd->print(lcdAddr, HEX);
+    lcd->print(F(" testing"));
+  }
   delay(800);                           // the ONLY delay in the whole sketch (setup only)
 
   loadFromEEPROM();
 
-  lcd.clear();
-  lcd.print(F("SandeshAI Ready"));
-  lcd.setCursor(0, 1);
-  lcd.print(queueCount > 0 ? F("Notices loaded") : F("Waiting for msg"));
+  if (lcdAddr != 0) {
+    lcd->clear();
+    lcd->setCursor(0, 0);
+    lcd->print(F("SandeshAI Ready"));
+    lcd->setCursor(0, 1);
+    lcd->print(queueCount > 0 ? F("Notices loaded") : F("Waiting for msg"));
+  }
   delay(1200);
 
   dispState = ST_IDLE;
   stateStart = millis();
   renderIdle();
+}
+
+/* Probe one I2C address: returns true when a device answers. */
+bool i2cDevicePresent(uint8_t addr) {
+  Wire.beginTransmission(addr);
+  return Wire.endTransmission() == 0;
 }
 
 /* ============================================================
@@ -292,6 +330,8 @@ void removeNotice(uint8_t idx) {
    Line 2: the message scrolling through a 16-char window,
            1 s pause at the start, 16 blank spaces at the end,
            then the next notice begins.
+   All drawing goes through drawLine(), which is a no-op when
+   no LCD was detected (the board still accepts notices).
    ============================================================ */
 void runDisplay() {
   unsigned long now = millis();
@@ -348,6 +388,13 @@ void startNoticeDisplay() {
   renderCurrent(&queue[curIdx]);
 }
 
+/* Write one padded 16-char string to a row of the LCD. */
+void drawLine(uint8_t row, const char *s) {
+  if (lcdAddr == 0) return;
+  lcd->setCursor(0, row);
+  lcd->print(s);
+}
+
 /* Draw header (line 1) and the 16-char scroll window (line 2). */
 void renderCurrent(Notice *n) {
   /* Line 1: category, with " !!" marker for urgent notices. */
@@ -369,26 +416,22 @@ void renderCurrent(Notice *n) {
   }
   line2[16] = '\0';
 
-  lcd.setCursor(0, 0);
-  lcd.print(line1);
-  lcd.setCursor(0, 1);
-  lcd.print(line2);
+  drawLine(0, line1);
+  drawLine(1, line2);
 }
 
 /* Idle screen: "SandeshAI" and the time (if the website set one). */
 void renderIdle() {
-  lcd.setCursor(0, 0);
-  lcd.print(F("SandeshAI       "));
-  lcd.setCursor(0, 1);
+  drawLine(0, "SandeshAI       ");
   if (timeSet) {
     char line2[17];
     uint8_t pos = 0;
     for (uint8_t i = 0; i < 5; i++) line2[pos++] = timeStr[i];
     while (pos < 16) line2[pos++] = ' ';
     line2[16] = '\0';
-    lcd.print(line2);
-  } else {
-    lcd.print(F("                "));
+    drawLine(1, line2);
+  } else if (lcdAddr != 0) {
+    drawLine(1, "                ");
   }
 }
 
